@@ -1,0 +1,4 @@
+[WARN] Unsupported engine: wanted: {"node":"^24.22.3 || >=26.13.1"} (current: {"node":"v26.9.0","pnpm":"11.28.5"})
+$ pnpm -r run typecheck
+.                                        | [WARN] Unsupported engine: wanted: {"node":"^24.22.3 || >=26.13.1"} (current: {"node":"v26.9.0","pnpm":"11.28.5"})
+$ tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json

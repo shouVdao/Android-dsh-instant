@@ -1,0 +1,31 @@
+# --- Node / pnpm ---
+node_modules/
+.pnpm-store/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+!docs/acceptance/*.log
+
+# --- Editor / OS ---
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# --- Android / Gradle ---
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/captures/
+android/app/build/
+android/build/
+android/**/build/
+*.apk
+*.aab
+!android/gradle/wrapper/gradle-wrapper.jar
+
+# --- Build outputs of the packaged runtime (produced by later tasks) ---
+runtime-builder/out/
+runtime-builder/.cache/

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-instant.dev/schema/host-auth.schema.json",
+  "title": "dsh-instant host startup and authentication IPC frame",
+  "description": "Lifecycle frames exchanged once per host start over the private IPC channel (Unix domain socket on Android, private named pipe on a development host). The channel is created by the shell before the host process spawns. Credentials must never be passed via environment variables, command-line arguments, or plaintext files.",
+  "oneOf": [
+    { "$ref": "#/$defs/starting" },
+    { "$ref": "#/$defs/authCredential" },
+    { "$ref": "#/$defs/ready" },
+    { "$ref": "#/$defs/fatal" },
+    { "$ref": "#/$defs/shutdown" },
+    { "$ref": "#/$defs/shutdownComplete" }
+  ],
+  "$defs": {
+    "protocolVersion": {
+      "const": 1,
+      "description": "Contract version for this handshake."
+    },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "credential": {
+      "description": "Single-use random credential: 32 bytes from a CSPRNG, base64url without padding (43 chars). Delivered only over this channel; the shell copies it into an HttpOnly; SameSite=Strict cookie and then zeroes its copy. Never logged, never written to a file.",
+      "type": "string",
+      "minLength": 43,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "loopbackHost": {
+      "description": "The host always binds the loopback interface only.",
+      "type": "string",
+      "const": "127.0.0.1"
+    },
+    "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "profile": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 32,
+      "pattern": "^[a-z][a-z0-9-]{1,31}$"
+    },
+    "pid": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+    "starting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion", "pid", "startedAt"],
+      "properties": {
+        "type": { "const": "starting" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "pid": { "$ref": "#/$defs/pid" },
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "authCredential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion", "credential", "expiresAt"],
+      "properties": {
+        "type": { "const": "auth-credential" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "credentialId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "expiresAt": { "$ref": "#/$defs/timestamp" },
+        "singleUse": { "const": true }
+      }
+    },
+    "ready": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion", "host", "port", "profile"],
+      "properties": {
+        "type": { "const": "ready" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "host": { "$ref": "#/$defs/loopbackHost" },
+        "port": { "$ref": "#/$defs/port" },
+        "profile": { "$ref": "#/$defs/profile" },
+        "pid": { "$ref": "#/$defs/pid" },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "fatal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion", "code", "message"],
+      "properties": {
+        "type": { "const": "fatal" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "code": {
+          "enum": [
+            "RUNTIME_MISSING",
+            "RUNTIME_INCOMPATIBLE",
+            "PROFILE_LOAD_FAILED",
+            "PORT_BIND_FAILED",
+            "AUTH_FAILED",
+            "IPC_BROKEN",
+            "UNSUPPORTED_VERSION",
+            "UNKNOWN"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "exitCode": { "type": "integer", "minimum": 1, "maximum": 255 }
+      }
+    },
+    "shutdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion"],
+      "properties": {
+        "type": { "const": "shutdown" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "reason": { "enum": ["user", "system", "upgrade", "broken-ipc"] },
+        "graceMs": { "type": "integer", "minimum": 0, "maximum": 30000 },
+        "requestedBy": { "enum": ["shell", "system", "host"] }
+      }
+    },
+    "shutdownComplete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "protocolVersion", "exitCode"],
+      "properties": {
+        "type": { "const": "shutdown-complete" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "exitCode": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "clean": { "type": "boolean" },
+        "uptimeMs": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

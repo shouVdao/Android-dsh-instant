@@ -1,0 +1,16 @@
+[WARN] Unsupported engine: wanted: {"node":"^24.22.3 || >=26.13.1"} (current: {"node":"v26.9.0","pnpm":"11.28.5"})
+$ node --test tooling/check-workflows.test.mjs
+✔ accepts a workflow with pinned actions, permissions and job timeouts (19.4903ms)
+✔ rejects tag-pinned and branch-pinned actions (0.6196ms)
+✔ rejects a workflow without top-level permissions (0.3074ms)
+✔ rejects a job without timeout-minutes (0.2081ms)
+✔ allows local composite actions and rejects floating docker references (0.2433ms)
+✔ ignores uses: entries that only appear inside comments (0.1807ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 136.1814

@@ -1,0 +1,57 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Reusing configuration cache.
+> Task :app:preBuild UP-TO-DATE
+> Task :app:generateArm64DebugAssets UP-TO-DATE
+> Task :app:preArm64DebugBuild UP-TO-DATE
+> Task :app:preArm64DebugUnitTestBuild UP-TO-DATE
+> Task :app:mergeArm64DebugNativeDebugMetadata NO-SOURCE
+> Task :app:createArm64DebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:generateArm64DebugResources UP-TO-DATE
+> Task :app:mapArm64DebugSourceSetPaths UP-TO-DATE
+> Task :app:processArm64DebugNavigationResources UP-TO-DATE
+> Task :app:extractDeepLinksArm64Debug UP-TO-DATE
+> Task :app:checkArm64DebugAarMetadata UP-TO-DATE
+> Task :app:mergeArm64DebugAssets UP-TO-DATE
+> Task :app:mergeArm64DebugJniLibFolders UP-TO-DATE
+> Task :app:javaPreCompileArm64Debug UP-TO-DATE
+> Task :app:javaPreCompileArm64DebugUnitTest UP-TO-DATE
+> Task :app:desugarArm64DebugFileDependencies UP-TO-DATE
+> Task :app:validateSigningArm64Debug UP-TO-DATE
+> Task :app:compileArm64DebugNavigationResources UP-TO-DATE
+> Task :app:writeArm64DebugAppMetadata UP-TO-DATE
+> Task :app:compressArm64DebugAssets UP-TO-DATE
+> Task :app:writeArm64DebugSigningConfigVersions UP-TO-DATE
+> Task :app:checkArm64DebugDuplicateClasses UP-TO-DATE
+> Task :app:processArm64DebugMainManifest UP-TO-DATE
+> Task :app:mergeArm64DebugResources UP-TO-DATE
+> Task :app:packageArm64DebugResources UP-TO-DATE
+> Task :app:processArm64DebugManifest UP-TO-DATE
+> Task :app:mergeLibDexArm64Debug UP-TO-DATE
+> Task :app:mergeArm64DebugNativeLibs NO-SOURCE
+> Task :app:processArm64DebugManifestForPackage UP-TO-DATE
+> Task :app:stripArm64DebugDebugSymbols NO-SOURCE
+> Task :app:parseArm64DebugLocalResources UP-TO-DATE
+> Task :app:mergeExtDexArm64Debug UP-TO-DATE
+> Task :app:generateArm64DebugRFile UP-TO-DATE
+> Task :app:compileArm64DebugKotlin UP-TO-DATE
+> Task :app:processArm64DebugJavaRes UP-TO-DATE
+> Task :app:compileArm64DebugJavaWithJavac NO-SOURCE
+> Task :app:mergeArm64DebugJavaResource UP-TO-DATE
+> Task :app:processArm64DebugResources UP-TO-DATE
+> Task :app:bundleArm64DebugClassesToCompileJar UP-TO-DATE
+> Task :app:bundleArm64DebugClassesToRuntimeJar UP-TO-DATE
+> Task :app:dexBuilderArm64Debug UP-TO-DATE
+> Task :app:mergeProjectDexArm64Debug UP-TO-DATE
+> Task :app:mergeArm64DebugGlobalSynthetics UP-TO-DATE
+> Task :app:packageArm64Debug UP-TO-DATE
+> Task :app:assembleArm64Debug UP-TO-DATE
+> Task :app:createArm64DebugApkListingFileRedirect UP-TO-DATE
+> Task :app:compileArm64DebugUnitTestKotlin
+> Task :app:compileArm64DebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processArm64DebugUnitTestJavaRes UP-TO-DATE
+> Task :app:testArm64DebugUnitTest
+
+BUILD SUCCESSFUL in 15s
+40 actionable tasks: 2 executed, 38 up-to-date
+Configuration cache entry reused.

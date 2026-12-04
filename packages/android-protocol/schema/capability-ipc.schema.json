@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-instant.dev/schema/capability-ipc.schema.json",
+  "title": "dsh-instant capability bridge IPC frame",
+  "description": "One JSON-lines frame exchanged between the Android shell (WebView-side host service) and the Node host over the private IPC channel. protocolVersion is pinned to 1 for this contract revision. Exactly one frame is encoded per line; transport is a Unix domain socket (Android/Linux) or a private named pipe (Windows development hosts). Frames carrying credential material are forbidden here: authentication material only travels in host-auth frames.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/event" },
+    { "$ref": "#/$defs/cancel" }
+  ],
+  "$defs": {
+    "protocolVersion": {
+      "const": 1,
+      "description": "Contract version. A peer that sees an unknown value must answer fatal/UNSUPPORTED_VERSION instead of guessing."
+    },
+    "id": {
+      "description": "Request correlation id: either a positive integer from a per-direction monotonic counter, or a lowercase UUID v4. Reused by every frame that answers or cancels the request.",
+      "oneOf": [
+        { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      ]
+    },
+    "method": {
+      "description": "Dotted capability method name, e.g. notification.show, share.open, saf.pickDirectory.",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 96,
+      "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)+$"
+    },
+    "eventName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 96,
+      "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)+$"
+    },
+    "errorCode": {
+      "description": "Wire-level error codes. Parser-level failures (malformed JSON, oversized frame, missing id, unknown method) are reported to the caller as structured parse results before a frame ever reaches this schema.",
+      "enum": [
+        "BAD_REQUEST",
+        "UNKNOWN_METHOD",
+        "TIMEOUT",
+        "CANCELLED",
+        "UNSUPPORTED",
+        "PERMISSION_DENIED",
+        "NOT_AVAILABLE",
+        "INTERNAL"
+      ]
+    },
+    "wireError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "$ref": "#/$defs/errorCode" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "retryable": { "type": "boolean" },
+        "data": {}
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "protocolVersion", "id", "method"],
+      "properties": {
+        "kind": { "const": "request" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "id": { "$ref": "#/$defs/id" },
+        "method": { "$ref": "#/$defs/method" },
+        "params": {
+          "description": "Method-specific arguments. The transport treats it as an opaque JSON value."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300000,
+          "description": "Caller deadline. Default 30000 ms; the responder must answer with error code TIMEOUT after this deadline and must still accept a late cancel frame."
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "protocolVersion", "id", "result"],
+      "properties": {
+        "kind": { "const": "response" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "id": { "$ref": "#/$defs/id" },
+        "result": {}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "protocolVersion", "id", "error"],
+      "properties": {
+        "kind": { "const": "error" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "id": {
+          "description": "The id of the failed request, or null when the offending frame never carried a recoverable id.",
+          "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+        },
+        "error": { "$ref": "#/$defs/wireError" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "protocolVersion", "event"],
+      "properties": {
+        "kind": { "const": "event" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "event": { "$ref": "#/$defs/eventName" },
+        "payload": {}
+      }
+    },
+    "cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "protocolVersion", "id"],
+      "properties": {
+        "kind": { "const": "cancel" },
+        "protocolVersion": { "$ref": "#/$defs/protocolVersion" },
+        "id": {
+          "description": "Id of the in-flight request to cancel. Cancelling an already finished request is not an error.",
+          "$ref": "#/$defs/id"
+        },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    }
+  }
+}

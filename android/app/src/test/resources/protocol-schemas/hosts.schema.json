@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-instant.dev/schema/hosts.schema.json",
+  "title": "dsh-instant host registry",
+  "description": "Persisted list of hosts the shell can switch to. Supports the built-in transports local, direct and ssh-tunnel plus forward-compatible custom transportType values (relay, WebRTC, ...). Plaintext credentials are forbidden everywhere: the registry stores references and routing metadata only. see docs/architecture-direction.md (D5/D7).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "hosts"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "hosts": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/host" }
+    },
+    "updatedAt": { "$ref": "#/$defs/timestamp" }
+  },
+  "propertyNames": { "$ref": "#/$defs/secretKeyName" },
+  "$defs": {
+    "secretKeyName": {
+      "description": "Rejects any property name that looks like it carries credential material, so a future schema extension cannot silently start persisting secrets.",
+      "not": {
+        "anyOf": [
+          { "type": "string", "pattern": "[Tt][Oo][Kk][Ee][Nn]" },
+          { "type": "string", "pattern": "[Cc][Oo][Oo][Kk][Ii][Ee]" },
+          { "type": "string", "pattern": "[Ss][Ee][Cc][Rr][Ee][Tt]" },
+          { "type": "string", "pattern": "[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]" },
+          { "type": "string", "pattern": "[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]" },
+          { "type": "string", "pattern": "[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]" },
+          { "type": "string", "pattern": "[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]" }
+        ]
+      }
+    },
+    "hostId": {
+      "description": "Stable id: UUID v4 or a short slug such as phone-local.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,31}$" }
+      ]
+    },
+    "hostName": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "origin": {
+      "description": "scheme://host[:port] only: no path, query, fragment or userinfo. Userinfo is rejected because it would smuggle credentials into the registry.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^https?://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*|\\[[0-9a-fA-F:.]+\\])(?::(?:[1-9][0-9]{0,4}))?$"
+    },
+    "loopbackOrigin": {
+      "type": "string",
+      "pattern": "^http://127\\.0\\.0\\.1:(?:[1-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
+    },
+    "loopbackIp": {
+      "description": "Dedicated loopback address for one tunnel host inside 127.0.1.0/24. 127.0.1.0 (network) and 127.0.1.255 (broadcast) are rejected, as are 127.0.0.1 and any address outside the /24.",
+      "type": "string",
+      "pattern": "^127\\.0\\.1\\.([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])$"
+    },
+    "hostnameOrIp": {
+      "description": "Remote host name or address without userinfo, e.g. laptop.local, 192.168.1.20 or [::1].",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*|\\[[0-9a-fA-F:.]+\\])$"
+    },
+    "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+    "sshTransport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sshHost", "sshPort", "sshUser", "remotePort"],
+      "properties": {
+        "sshHost": { "$ref": "#/$defs/hostnameOrIp" },
+        "sshPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "sshUser": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z_][a-z0-9_-]{0,31}$" },
+        "identityRef": {
+          "description": "Opaque reference to a key held by the shell keystore, never the key material itself.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "remotePort": { "$ref": "#/$defs/port" },
+        "localPort": { "$ref": "#/$defs/port" }
+      },
+      "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+    },
+    "localHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "transportType"],
+      "properties": {
+        "id": { "$ref": "#/$defs/hostId" },
+        "name": { "$ref": "#/$defs/hostName" },
+        "kind": { "const": "local" },
+        "transportType": { "const": "local" },
+        "origin": { "$ref": "#/$defs/loopbackOrigin" },
+        "lastUsedAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+    },
+    "directHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "transportType", "origin"],
+      "properties": {
+        "id": { "$ref": "#/$defs/hostId" },
+        "name": { "$ref": "#/$defs/hostName" },
+        "kind": { "const": "remote" },
+        "transportType": { "const": "direct" },
+        "origin": { "$ref": "#/$defs/origin" },
+        "lastUsedAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+    },
+    "sshTunnelHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "transportType", "loopbackIp", "remoteOrigin", "transport"],
+      "properties": {
+        "id": { "$ref": "#/$defs/hostId" },
+        "name": { "$ref": "#/$defs/hostName" },
+        "kind": { "const": "remote" },
+        "transportType": { "const": "ssh-tunnel" },
+        "loopbackIp": { "$ref": "#/$defs/loopbackIp" },
+        "remoteOrigin": { "$ref": "#/$defs/origin" },
+        "lastUsedAt": { "$ref": "#/$defs/timestamp" },
+        "transport": { "$ref": "#/$defs/sshTransport" }
+      },
+      "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+    },
+    "customHost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "transportType", "transport"],
+      "properties": {
+        "id": { "$ref": "#/$defs/hostId" },
+        "name": { "$ref": "#/$defs/hostName" },
+        "kind": { "const": "remote" },
+        "transportType": {
+          "description": "Forward-compatible transport id for plugins (relay, webrtc, ...). The three built-in ids are reserved for the strict variants above.",
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-z][a-z0-9-]{1,31}$",
+          "not": { "enum": ["local", "direct", "ssh-tunnel"] }
+        },
+        "origin": { "$ref": "#/$defs/origin" },
+        "loopbackIp": { "$ref": "#/$defs/loopbackIp" },
+        "lastUsedAt": { "$ref": "#/$defs/timestamp" },
+        "transport": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 32,
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" },
+              { "type": "null" }
+            ]
+          },
+          "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+        }
+      },
+      "propertyNames": { "$ref": "#/$defs/secretKeyName" }
+    },
+    "host": {
+      "oneOf": [
+        { "$ref": "#/$defs/localHost" },
+        { "$ref": "#/$defs/directHost" },
+        { "$ref": "#/$defs/sshTunnelHost" },
+        { "$ref": "#/$defs/customHost" }
+      ]
+    }
+  }
+}

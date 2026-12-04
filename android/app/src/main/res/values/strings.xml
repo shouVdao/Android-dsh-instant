@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH Instant</string>
+    <string name="scaffold_placeholder">DSH Instant scaffold\n\nShell, runtime supervision and the capability bridge land in task 02/03.</string>
+</resources>

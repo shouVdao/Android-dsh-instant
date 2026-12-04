@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+# Task 01 security baseline: read-only repo token, explicit per-job timeouts and
+# every third-party action pinned to a 40-hex commit SHA (checked by
+# tooling/check-workflows.mjs in the `workflow-pins` job).
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    name: Contracts (types, parsers, schemas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.28.5
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Unit tests
+        run: pnpm run test
+      - name: Schemas are in sync with the Android mirror
+        run: pnpm run check:schemas
+
+  workflow-pins:
+    name: Workflow pin and permission baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+      - name: Verify every uses entry is SHA-pinned and jobs are bounded
+        run: node tooling/check-workflows.mjs
+      - name: Test the checker itself
+        run: node --test tooling/check-workflows.test.mjs
+
+  android:
+    name: Android arm64 debug build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Unit tests and arm64 debug APK
+        working-directory: android
+        run: ./gradlew :app:testArm64DebugUnitTest :app:assembleArm64Debug --no-daemon --stacktrace
+      - name: Verify packaged native libs stay on arm64-v8a
+        working-directory: android
+        run: |
+          set -euo pipefail
+          apk=$(ls app/build/outputs/apk/arm64/debug/*.apk | head -n 1)
+          abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\// {print $2}' | sort -u)
+          if [ -z "$abis" ]; then
+            echo "scaffold APK ships no native libs yet; lib/ layout requires arm64-v8a only"
+          elif [ "$abis" != "arm64-v8a" ]; then
+            echo "unexpected ABI directories in $apk: $abis"
+            exit 1
+          else
+            echo "APK $apk ships only: $abis"
+          fi
+      - name: Upload debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsh-instant-arm64-debug
+          path: android/app/build/outputs/apk/arm64/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

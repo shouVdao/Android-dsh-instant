@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext policy for the shell (decision D7 in docs/architecture.md):
+
+  * every other origin stays HTTPS-only (base-config below);
+  * the native runtime listens on 127.0.0.1 only and the WebView talks to it over
+    plain HTTP, so exactly that address is allow-listed.
+
+  Loopback tunnel aliases (127.0.1.x) used by remote hosts are reached through the
+  native bridge, never directly from the WebView, so they stay off this list.
+  Task 03 owns the WebViewClient allow-list that rejects every other scheme/origin
+  (file://, content://, userinfo, non-loopback).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
