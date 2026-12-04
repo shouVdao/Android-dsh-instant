@@ -86,6 +86,6 @@
 4. **IPC 非法帧反向测试**：单元测试中传入畸形 JSON、超大帧、未知 `method` 或缺失 `id` 的 IPC 消息，确认解析器返回结构化错误码而不抛未捕获异常。
 
 ### 4.4 通过判定标准
-- [ ] 4.1～4.3 全部通过且保留完整命令输出日志。
-- [ ] 无任何跳过/屏蔽测试（`skip`/`@Ignore`）。
-- [ ] 任务 02 与任务 03 可基于当前提交零冲突并行开始。
+- [x] 4.1～4.3 全部通过且保留完整命令输出日志（见 `docs/acceptance/`，提交 `9067e72`）。
+- [x] 无任何跳过/屏蔽测试（`skip`/`@Ignore`）：Vitest 108 passed / 0 skipped，Kotlin 5 passed / 0 skipped。
+- [x] 任务 02 与任务 03 可基于当前提交零冲突并行开始（`android/app/src/main/java/dev/dshinstant/app/{shell,runtime}` 与 `packages/` 互不相交）。
