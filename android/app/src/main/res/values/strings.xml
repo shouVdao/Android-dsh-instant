@@ -1,5 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DSH Instant</string>
-    <string name="scaffold_placeholder">DSH Instant scaffold\n\nShell, runtime supervision and the capability bridge land in task 02/03.</string>
+    <string name="scaffold_placeholder">DSH Instant scaffold</string>
+
+    <string name="host_bar_hosts">主机</string>
+    <string name="host_bar_reload">刷新</string>
+    <string name="host_bar_none">未选择主机</string>
+    <string name="host_bar_offline">离线</string>
+
+    <string name="host_list_title">主机</string>
+    <string name="host_list_local">本机引擎</string>
+    <string name="host_list_local_unavailable">本机运行时未就绪</string>
+    <string name="host_list_add">添加直连主机…</string>
+    <string name="host_list_current">当前</string>
+    <string name="host_list_empty">还没有主机。添加电脑端 dsh web 的地址开始。
+
+提示：在电脑上运行 dsh web --host 0.0.0.0 后，用手机访问 http://电脑IP:端口。</string>
+
+    <string name="host_add_title">添加直连主机</string>
+    <string name="host_add_hint">http://192.168.1.20:3080</string>
+    <string name="host_add_help">只保存 http(s) 地址本身。带 ?token= 的登录链接只用于本次打开，不会被记录。</string>
+    <string name="host_add_confirm">添加</string>
+    <string name="host_add_empty">请输入主机地址</string>
+    <string name="host_add_too_long">地址太长</string>
+    <string name="host_add_scheme">只支持 http:// 或 https:// 地址</string>
+    <string name="host_add_invalid">地址无法解析</string>
+    <string name="host_add_userinfo">请去掉地址里的用户名或密码</string>
+    <string name="host_add_no_host">地址缺少可用的主机名</string>
+    <string name="host_add_port">端口必须在 1 到 65535 之间</string>
+    <string name="host_add_loopback">127.0.0.1 / localhost 是本机引擎的保留地址，请填电脑的局域网地址</string>
+    <string name="host_add_limit">主机数量已达上限（64 个）</string>
+
+    <string name="host_remove_title">删除主机</string>
+    <string name="host_remove_message">从列表移除 %1$s？浏览器 cookie 仍保留在该主机名下。</string>
+    <string name="host_remove_confirm">移除</string>
+
+    <string name="action_cancel">取消</string>
+    <string name="action_delete">删除</string>
+
+    <string name="toast_host_added">已添加 %1$s</string>
+    <string name="toast_host_removed">已移除 %1$s</string>
+    <string name="toast_renderer_restarted">页面渲染进程已重启</string>
+    <string name="toast_back_again_hosts">再按一次返回主机列表</string>
+    <string name="toast_back_again_exit">再按一次退出</string>
+    <string name="toast_blocked_link">已阻止不安全的链接</string>
+    <string name="toast_ssl_error">无法验证服务器证书，已停止加载</string>
+    <string name="toast_download_started">已开始下载</string>
+    <string name="toast_download_failed">无法下载该内容</string>
+    <string name="toast_no_browser">没有可用的浏览器</string>
+    <string name="toast_media_denied">未授予麦克风/摄像头权限</string>
+    <string name="toast_registry_recovered">主机列表无法读取，已保留副本并重置</string>
 </resources>

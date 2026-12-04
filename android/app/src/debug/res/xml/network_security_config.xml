@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug-only overlay: the direct-host spike talks to `dsh web` over plain HTTP on the LAN
+  (http://192.168.x.y:3080), which the release policy forbids. Release keeps the strict
+  `src/main` config; the S5 report records this as a task 09/11 decision (self-signed TLS
+  or a pairing-token channel replaces cleartext before shipping).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

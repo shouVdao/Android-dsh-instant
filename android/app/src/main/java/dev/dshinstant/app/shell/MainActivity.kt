@@ -1,26 +1,754 @@
 package dev.dshinstant.app.shell
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Message
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import dev.dshinstant.app.R
+import dev.dshinstant.app.hosts.FilesHostStore
+import dev.dshinstant.app.hosts.HostController
+import dev.dshinstant.app.hosts.HostEntry
+import dev.dshinstant.app.ui.HostBarView
+import java.io.File
 
 /**
- * Shell entry point.
+ * The shell: one WebView pointed at the selected `dsh web` origin, plus a 40dp host bar.
  *
- * Task 01 ships the scaffold only: a single activity proves the module builds and
- * launches. The WebView shell, the one-time IPC credential handshake and runtime
- * supervision arrive with tasks 02/03 (see docs/architecture.md, decisions D1/D7).
+ * Everything visible inside the viewport belongs to the product. The shell only adds the
+ * bar (host name, connectivity dot, reload, host list) and never injects visual patches,
+ * so the product's sidebar toggle and composer keep their own positions.
  */
 class MainActivity : Activity() {
+    private lateinit var hosts: HostController
+    private lateinit var bar: HostBarView
+    private lateinit var content: FrameLayout
+    private var hostListDialog: AlertDialog? = null
+
+    private var web: WebView? = null
+    private var currentOrigin: String? = null
+    private var pageFailed = false
+    private var deviceOnline = true
+    private var reloadWhenOnline = false
+    private var backProbeInFlight = false
+
+    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingMediaRequest: PermissionRequest? = null
+
+    private val backRouter = BackRouter()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(
-            TextView(this).apply {
-                setText(R.string.scaffold_placeholder)
-                textSize = 16f
-                setPadding(72, 72, 72, 72)
-            },
-        )
+        hosts = HostController(FilesHostStore(this), preferencesSelection())
+        when (val load = hosts.load()) {
+            is HostController.Load.Recovered -> toast(R.string.toast_registry_recovered)
+            is HostController.Load.Ready -> Unit
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+        }
+        bar = HostBarView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+            setListener(object : HostBarView.Listener {
+                override fun onReload() = reloadHost()
+                override fun onHosts() = showHostList()
+            })
+        }
+        content = FrameLayout(this)
+        root.addView(bar)
+        root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
+        applyEdgeToEdge(root)
+
+        ensureWebView()
+        observeConnectivity()
+
+        if (savedInstanceState == null) {
+            val selected = hosts.selected()
+            if (selected == null) {
+                bar.render(null, true)
+                showHostList()
+            } else {
+                openSelected()
+            }
+        } else {
+            currentOrigin = savedInstanceState.getString(STATE_ORIGIN)
+            currentOrigin?.let { origin ->
+                bar.render(hosts.selected()?.name, true)
+                web?.loadUrl(origin)
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_ORIGIN, currentOrigin)
+    }
+
+    override fun onDestroy() {
+        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback = null
+        (getSystemService(ConnectivityManager::class.java))?.let { manager ->
+            runCatching { manager.unregisterNetworkCallback(networkCallback) }
+        }
+        web?.let { view ->
+            content.removeView(view)
+            view.destroy()
+        }
+        web = null
+        super.onDestroy()
+    }
+
+    // ── WebView lifecycle ────────────────────────────────────────────────────────────
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebView(): WebView {
+        web?.let { return it }
+        val view = WebView(this)
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            builtInZoomControls = false
+            displayZoomControls = false
+            textZoom = 100
+            userAgentString = "$userAgentString DshInstantShell/1"
+            blockNetworkImage = false
+            loadsImagesAutomatically = true
+        }
+        view.setBackgroundColor(Color.WHITE)
+        view.overScrollMode = View.OVER_SCROLL_NEVER
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(view, false)
+        }
+        view.webViewClient = shellClient
+        view.webChromeClient = shellChrome
+        view.setDownloadListener(downloadListener)
+        content.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web = view
+        return view
+    }
+
+    private fun openSelected() {
+        val selected = hosts.selected() ?: return
+        val origin = selected.loadableOrigin
+        if (origin == null) {
+            toast(R.string.host_list_local_unavailable)
+            bar.render(selected.name, deviceOnline)
+            return
+        }
+        hosts.select(selected.id)
+        navigate(origin)
+    }
+
+    private fun navigate(url: String) {
+        val view = ensureWebView()
+        currentOrigin = url.substringBefore('?')
+        pageFailed = false
+        reloadWhenOnline = false
+        bar.render(hosts.selected()?.name, deviceOnline && !pageFailed)
+        view.loadUrl(url)
+    }
+
+    private fun reloadHost() {
+        val view = ensureWebView()
+        when {
+            currentOrigin == null -> showHostList()
+            view.url == null -> navigate(currentOrigin!!)
+            else -> {
+                pageFailed = false
+                reloadWhenOnline = false
+                bar.render(hosts.selected()?.name, deviceOnline)
+                view.reload()
+            }
+        }
+    }
+
+    private fun openExternally(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            toast(R.string.toast_no_browser)
+        }
+    }
+
+    private val shellClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            return when (val decision = ExternalLinkPolicy.decide(request.url.toString(), currentOrigin)) {
+                is ExternalLinkPolicy.Decision.InWebView -> false
+                is ExternalLinkPolicy.Decision.Externally -> {
+                    openExternally(decision.url)
+                    true
+                }
+                is ExternalLinkPolicy.Decision.Blocked -> {
+                    toast(R.string.toast_blocked_link)
+                    true
+                }
+            }
+        }
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            pageFailed = false
+            bar.render(hosts.selected()?.name, deviceOnline)
+        }
+
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (!pageFailed) bar.render(hosts.selected()?.name, deviceOnline)
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!request.isForMainFrame) return
+            pageFailed = true
+            reloadWhenOnline = true
+            bar.render(hosts.selected()?.name, false)
+        }
+
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+            handler.cancel()
+            toast(R.string.toast_ssl_error)
+        }
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            recoverRenderer()
+            return true
+        }
+    }
+
+    /**
+     * A crashed renderer must not take the shell down (5.3.3). The dead WebView is detached
+     * and destroyed, then a fresh one reloads the same origin, keeping the WebView profile
+     * and therefore the HttpOnly login cookie.
+     */
+    private fun recoverRenderer() {
+        val dead = web ?: return
+        content.removeView(dead)
+        dead.destroy()
+        web = null
+        toast(R.string.toast_renderer_restarted)
+        content.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            ensureWebView()
+            currentOrigin?.let { origin -> web?.loadUrl(origin) }
+        }, RENDERER_RESTART_DELAY_MS)
+    }
+
+    private val shellChrome = object : WebChromeClient() {
+        override fun onShowFileChooser(
+            view: WebView,
+            callback: ValueCallback<Array<Uri>>,
+            params: FileChooserParams,
+        ): Boolean {
+            pendingFileCallback?.onReceiveValue(null)
+            pendingFileCallback = callback
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                val accepted = params.acceptTypes?.filter { it.isNotBlank() && it != "*/*" }.orEmpty()
+                if (accepted.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, accepted.toTypedArray())
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+            }
+            return try {
+                startActivityForResult(Intent.createChooser(intent, null), REQUEST_FILE)
+                true
+            } catch (_: ActivityNotFoundException) {
+                pendingFileCallback = null
+                callback.onReceiveValue(null)
+                false
+            }
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest) {
+            val wanted = request.resources.toSet()
+            val needed = buildList {
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in wanted) add(Manifest.permission.RECORD_AUDIO)
+                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in wanted) add(Manifest.permission.CAMERA)
+            }
+            if (needed.isEmpty()) {
+                request.deny()
+                return
+            }
+            val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (missing.isEmpty()) {
+                request.grant(request.resources)
+            } else {
+                pendingMediaRequest = request
+                requestPermissions(missing.toTypedArray(), REQUEST_MEDIA)
+            }
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (pendingMediaRequest === request) pendingMediaRequest = null
+        }
+
+        override fun onJsAlert(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+            AlertDialog.Builder(this@MainActivity)
+                .setMessage(message)
+                .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                .setOnCancelListener { result.cancel() }
+                .show()
+            return true
+        }
+
+        override fun onJsConfirm(view: WebView, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
+            AlertDialog.Builder(this@MainActivity)
+                .setMessage(message)
+                .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                .setOnCancelListener { result.cancel() }
+                .show()
+            return true
+        }
+
+        override fun onJsPrompt(
+            view: WebView,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: android.webkit.JsPromptResult,
+        ): Boolean {
+            val input = EditText(this@MainActivity).apply { setText(defaultValue.orEmpty()) }
+            AlertDialog.Builder(this@MainActivity)
+                .setMessage(message)
+                .setView(input)
+                .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm(input.text.toString()) }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                .setOnCancelListener { result.cancel() }
+                .show()
+            return true
+        }
+
+        /** `target=_blank` never opens a second WebView: whatever it loads goes to the browser. */
+        override fun onCreateWindow(
+            view: WebView,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message,
+        ): Boolean {
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            val opener = WebView(this@MainActivity)
+            opener.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    view.destroy()
+                    openExternally(request.url.toString())
+                    return true
+                }
+            }
+            transport.webView = opener
+            resultMsg.sendToTarget()
+            return true
+        }
+    }
+
+    private val downloadListener = DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            toast(R.string.toast_download_failed)
+            return@DownloadListener
+        }
+        val request = DownloadManager.Request(Uri.parse(url)).apply {
+            setMimeType(mimeType)
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url).orEmpty())
+            addRequestHeader("User-Agent", userAgent.orEmpty())
+            val name = URLUtil.guessFileName(url, contentDisposition, mimeType).replace('/', '_')
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, File(name).name)
+        }
+        try {
+            (getSystemService(DownloadManager::class.java))?.enqueue(request)
+            toast(R.string.toast_download_started)
+        } catch (_: Exception) {
+            toast(R.string.toast_download_failed)
+        }
+    }
+
+    // ── Back gesture ────────────────────────────────────────────────────────────────
+
+    @Deprecated("Predicted back is opted out in the manifest; the legacy callback is the one we get.")
+    override fun onBackPressed() {
+        val view = web
+        if (view == null) {
+            super.onBackPressed()
+            return
+        }
+        if (backProbeInFlight) return
+        backProbeInFlight = true
+        view.evaluateJavascript(OverlayProbe.PROBE) { raw ->
+            backProbeInFlight = false
+            if (isFinishing || isDestroyed) return@evaluateJavascript
+            val overlay = OverlayProbe.parse(raw)
+            when (backRouter.press(overlay, view.canGoBack())) {
+                is BackRouter.Step.Escape -> dispatchEscape(view)
+                is BackRouter.Step.CloseDrawer -> view.evaluateJavascript(OverlayProbe.CLOSE_DRAWER, null)
+                is BackRouter.Step.WebBack -> view.goBack()
+                is BackRouter.Step.ConfirmAgain -> toast(
+                    if (hosts.hosts().size > 1) R.string.toast_back_again_hosts else R.string.toast_back_again_exit,
+                )
+                is BackRouter.Step.Leave ->
+                    if (backRouter.leavesToHostList(hosts.hosts().size)) showHostList() else finish()
+            }
+        }
+    }
+
+    private fun dispatchEscape(view: WebView) {
+        view.requestFocus()
+        val now = SystemClock.uptimeMillis()
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE, 0))
+        view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0))
+    }
+
+    // ── Host list UI ────────────────────────────────────────────────────────────────
+
+    private fun showHostList() {
+        hostListDialog?.dismiss()
+        val stored = hosts.hosts()
+        val labels = mutableListOf<String>()
+        labels += "${getString(R.string.host_list_local)} · ${getString(R.string.host_list_local_unavailable)}"
+        for (host in stored) {
+            labels += if (host.id == hosts.selected()?.id) {
+                "${host.name}  ·  ${getString(R.string.host_list_current)}"
+            } else {
+                host.name
+            }
+        }
+        if (stored.isEmpty()) {
+            labels += getString(R.string.host_list_empty)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.host_list_title)
+            .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)) { _, which ->
+                if (which == 0) {
+                    toast(R.string.host_list_local_unavailable)
+                } else {
+                    val host = stored.getOrNull(which - 1) ?: return@setAdapter
+                    selectHost(host)
+                }
+            }
+            .setPositiveButton(R.string.host_list_add) { _, _ -> showAddHostDialog() }
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
+                val host = stored.getOrNull(position - 1) ?: return@setOnItemLongClickListener false
+                confirmRemove(host)
+                true
+            }
+        }
+        hostListDialog = dialog
+        dialog.show()
+    }
+
+    private fun clearShellToEmptyState() {
+        currentOrigin = null
+        pageFailed = false
+        reloadWhenOnline = false
+        web?.let { view ->
+            content.removeView(view)
+            view.destroy()
+        }
+        web = null
+        bar.render(null, deviceOnline)
+    }
+
+    private fun selectHost(host: HostEntry) {
+        if (hosts.select(host.id)) {
+            bar.render(host.name, deviceOnline)
+            val origin = host.loadableOrigin
+            if (origin == null) {
+                toast(R.string.host_list_local_unavailable)
+            } else {
+                navigate(origin)
+            }
+        }
+    }
+
+    private fun confirmRemove(host: HostEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.host_remove_title)
+            .setMessage(getString(R.string.host_remove_message, host.name))
+            .setPositiveButton(R.string.host_remove_confirm) { _, _ ->
+                hosts.remove(host.id)
+                toast(getString(R.string.toast_host_removed, host.name))
+                hostListDialog?.dismiss()
+                if (hosts.selected() == null) {
+                    clearShellToEmptyState()
+                } else if (hosts.selected()?.id != host.id) {
+                    openSelected()
+                }
+                showHostList()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    /**
+     * The [HostUrlParser] keeps its reasons in English diagnostics so the pure JVM parser stays
+     * free of Android resources; the dialog translates the known ones for the phone UI.
+     */
+    private fun localizedHostError(reason: String): String = when {
+        reason.startsWith("Enter a host address") -> getString(R.string.host_add_empty)
+        reason.startsWith("That address is too long") -> getString(R.string.host_add_too_long)
+        reason.startsWith("Only http:// and https://") -> getString(R.string.host_add_scheme)
+        reason.startsWith("Remove the username") -> getString(R.string.host_add_userinfo)
+        reason.startsWith("That URL has no usable host") -> getString(R.string.host_add_no_host)
+        reason.startsWith("Port must be") -> getString(R.string.host_add_port)
+        reason.contains("reserved local engine slot") -> getString(R.string.host_add_loopback)
+        reason.startsWith("At most") -> getString(R.string.host_add_limit)
+        reason.startsWith("That is not a valid URL") -> getString(R.string.host_add_invalid)
+        else -> reason
+    }
+
+    private fun showAddHostDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.host_add_hint)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val errorText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#D93025"))
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+            addView(errorText)
+            addView(TextView(this@MainActivity).apply {
+                text = getString(R.string.host_add_help)
+                textSize = 12f
+                setTextColor(Color.parseColor("#5F6368"))
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.host_add_title)
+            .setView(container)
+            .setPositiveButton(R.string.host_add_confirm, null)
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                when (val result = hosts.addDirect(input.text.toString())) {
+                    is HostController.Add.Rejected -> {
+                        val reason = if (input.text.isNullOrBlank()) {
+                            getString(R.string.host_add_empty)
+                        } else {
+                            localizedHostError(result.reason)
+                        }
+                        input.error = null
+                        errorText.text = reason
+                        errorText.visibility = View.VISIBLE
+                        input.requestFocus()
+                    }
+                    is HostController.Add.Added -> {
+                        dialog.dismiss()
+                        toast(getString(R.string.toast_host_added, result.entry.name))
+                        bar.render(result.entry.name, deviceOnline)
+                        navigate(result.oneShotLoginUrl ?: result.entry.origin)
+                    }
+                }
+            }
+        }
+        dialog.show()
+        input.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+    }
+
+    // ── Connectivity ────────────────────────────────────────────────────────────────
+
+    private fun observeConnectivity() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        deviceOnline = manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        runCatching { manager.registerDefaultNetworkCallback(networkCallback) }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread {
+                deviceOnline = true
+                bar.render(hosts.selected()?.name, !pageFailed)
+                if (reloadWhenOnline) {
+                    reloadWhenOnline = false
+                    web?.reload()
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val manager = getSystemService(ConnectivityManager::class.java)
+            val stillOnline = manager?.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            runOnUiThread {
+                deviceOnline = stillOnline
+                bar.render(hosts.selected()?.name, stillOnline && !pageFailed)
+            }
+        }
+    }
+
+    // ── Chrome, insets ──────────────────────────────────────────────────────────────
+
+    @Suppress("DEPRECATION")
+    private fun applyEdgeToEdge(root: View) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+            )
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom,
+                )
+            }
+            insets
+        }
+        root.requestApplyInsets()
+    }
+
+    @Deprecated("startActivityForResult is the framework-only path; ActivityResult APIs need AndroidX.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_FILE) return
+        val callback = pendingFileCallback ?: return
+        pendingFileCallback = null
+        if (resultCode != RESULT_OK || data == null) {
+            callback.onReceiveValue(null)
+            return
+        }
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until clip.itemCount) clip.getItemAt(index)?.uri?.let(uris::add)
+        }
+        data.data?.let(uris::add)
+        callback.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_MEDIA) return
+        val request = pendingMediaRequest ?: return
+        pendingMediaRequest = null
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            request.grant(request.resources)
+        } else {
+            request.deny()
+            toast(R.string.toast_media_denied)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bar.requestApplyInsets()
+    }
+
+    // ── Small helpers ───────────────────────────────────────────────────────────────
+
+    private fun preferencesSelection(): HostController.Selection {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        return object : HostController.Selection {
+            override fun get(): String? = prefs.getString(KEY_SELECTED_HOST, null)
+            override fun put(id: String?) {
+                prefs.edit().apply {
+                    if (id == null) remove(KEY_SELECTED_HOST) else putString(KEY_SELECTED_HOST, id)
+                }.apply()
+            }
+        }
+    }
+
+    private fun toast(textRes: Int) = Toast.makeText(this, textRes, Toast.LENGTH_SHORT).show()
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private companion object {
+        const val REQUEST_FILE = 41
+        const val REQUEST_MEDIA = 42
+        const val RENDERER_RESTART_DELAY_MS = 200L
+        const val PREFS = "shell"
+        const val KEY_SELECTED_HOST = "selectedHostId"
+        const val STATE_ORIGIN = "origin"
     }
 }

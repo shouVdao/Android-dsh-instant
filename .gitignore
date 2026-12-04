@@ -29,3 +29,7 @@ android/**/build/
 # --- Build outputs of the packaged runtime (produced by later tasks) ---
 runtime-builder/out/
 runtime-builder/.cache/
+
+# --- Spike evidence: keep compressed copies only ---
+docs/spikes/*.png
+docs/spikes/reconnect/*.png
