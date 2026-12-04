@@ -84,7 +84,18 @@ pnpm dsh web --no-open --host <电脑局域网IP> --port 3080
 4. **断网重连**：关闭手机 Wi-Fi 5 秒后重开，确认上游重连机制自动恢复 WebSocket，或点击壳层刷新按钮可无损恢复。
 
 ### 5.4 通过判定标准
-- [ ] 5.1 自动化测试与构建全部通过。
-- [ ] 5.2 全部 7 项真机步骤实测通过，并附关键页面真机截图。
-- [ ] 5.3 全部 4 项安全与反向用例通过。
-- [ ] `docs/spikes/s5-webview-ux-report.md` 已定稿，明确给出「WebView 体验达标结论」以及任务 10 需处理的精简缺陷列表。
+- [x] 5.1 自动化测试与构建全部通过：49 个 JVM 单测全绿，`lintArm64Debug` 0 error / 10 warning，`assembleArm64Debug` 成功。
+- [x] 5.2 全部 7 项真机步骤实测通过，并附关键页面真机截图（见 `docs/spikes/s5/`）。
+- [x] 5.3 全部 4 项安全与反向用例通过：
+  - 5.3.1 token/cookie 0 命中（`run-as` 遍历 + 全量 logcat）；
+  - 5.3.2 添加主机与网页内导航两条路径均拒绝 `file:`/`javascript:`/`content:`/`127.0.0.1`；
+  - 5.3.3 `Page.crash` 注入后 App 不闪退，WebView 约 200 ms 内销毁重建、约 9 s 完成整页恢复（重建瞬时完成，整页加载受网络影响）；
+  - 5.3.4 硬断链 5 s 后页面未自愈（白屏），点壳层「刷新」6 s 内无损恢复；自动化脚本 `scripts/verify-reconnect.ps1` 10/10 步通过。真实热点断开因会同时切断 PC 上行、影响当前会话，脚本以 opt-in 方式提供并默认拒绝执行。
+- [x] `docs/spikes/s5-webview-ux-report.md` 已定稿，明确给出「WebView 体验达标结论」以及任务 10 需处理的精简缺陷列表。
+
+### 5.5 验收记录
+
+- 提交：`9b56575` feat: WebView shell with host switching for direct dsh web (task 02)
+- 测试环境：Redmi Turbo 3（Android 16 / API 36），电脑端 `dsh web --host 10.33.62.36 --port 3080`（隔离 `DSH_HOME`，未触碰本机会话所用 profile）。
+- 证据：`docs/spikes/s5-webview-ux-report.md` 与 `docs/spikes/s5/*.jpg`；重连日志与原始截图保留在开发机 `%LOCALAPPDATA%\dsh-spike`。
+
