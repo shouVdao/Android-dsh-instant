@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "comment": "Pinned inputs for runtime-builder/pack-dsh.mjs (task 04). Everything the packaged runtime ships is derived from this file; update the pins together with a dsh release.",
+  "dsh": {
+    "version": "0.2.3-alpha.3",
+    "satisfiesEngines": "^24.22.3 || >=26.13.1"
+  },
+  "node": {
+    "version": "24.23.0",
+    "source": "runtime-builder/node/lock.json",
+    "abi": "arm64-v8a",
+    "output": "libdsh_node.so"
+  },
+  "pnpm": {
+    "version": "11.28.5",
+    "tarball": "https://registry.npmjs.org/pnpm/-/pnpm-11.28.5.tgz",
+    "sha256": "1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee"
+  },
+  "targets": {
+    "arm64-v8a": {
+      "destOs": "android",
+      "destCpu": "arm64",
+      "npmOs": "android",
+      "npmCpu": "arm64",
+      "platformMarkers": ["android", "arm64", "aarch64"]
+    },
+    "x86_64": {
+      "destOs": "android",
+      "destCpu": "x64",
+      "npmOs": "android",
+      "npmCpu": "x64",
+      "platformMarkers": ["android", "x64", "x86_64"]
+    }
+  },
+  "sizeBudgetBytes": 92274688,
+  "sizeBudgetNote": "Regression alarm, not a target. Measured 78.9 MiB on 2026-12-05 for dsh 0.2.3-alpha.3 / node 24.23.0: standalone pnpm 15.8 MiB, upstream client and devtools bundles ~45 MiB (inspector/lighthouse 8.8 MB, pdf viewer 6.5 MB, excel viewer 5.4 MB are the largest single files), provider SDKs ~35 MiB (openai 17.2, @google 9.8, @opentelemetry 9.6). Reduction levers if the APK must shrink: drop the inspector/lighthouse worker and the document viewers from the packaged tree, and split node-only provider SDKs behind lazy installs.",
+  "prune": {
+    "dropSourceMaps": true,
+    "dropBinShims": true,
+    "dropTestDirectories": ["test", "tests", "__tests__", "spec"],
+    "dropTestFilePatterns": [".test.js", ".test.mjs", ".test.cjs", ".spec.js", ".spec.mjs", ".spec.cjs"],
+    "dropDocDirectoriesOutsideDeepseek": ["docs", "example", "examples", "benchmark", "benchmarks"],
+    "keepDoNotPrune": ["@deepseek-ai/"]
+  }
+}

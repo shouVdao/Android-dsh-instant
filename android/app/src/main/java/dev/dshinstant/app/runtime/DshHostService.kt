@@ -1,0 +1,687 @@
+package dev.dshinstant.app.runtime
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.RemoteException
+import android.widget.Toast
+import dev.dshinstant.app.R
+import dev.dshinstant.app.shell.MainActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Foreground service that owns the bundled host runtime (task 04 §2.3–§2.4).
+ *
+ * Why a separate process: the WebView renderer is reclaimed and killed routinely,
+ * and a Node crash must not take the UI down with it (and vice versa). The
+ * `android:process=":host"` declaration in the manifest puts this service, the
+ * Node process it spawns and the private socket in one process, while the
+ * WebView keeps the default process.
+ *
+ * The service is the only writer of `runtime/current` and the only owner of the
+ * Node PID, so install, upgrade and stop are serialized on one work thread. All
+ * state is published through [RuntimeState] and mirrored to the UI process over
+ * a [Messenger].
+ */
+class DshHostService : Service() {
+    /** Resolved paths, created in [onCreate]. */
+    private lateinit var paths: RuntimePaths
+
+    /** Bounded ring of host output, published to the loading page on demand. */
+    private lateinit var logs: LogRedactor
+
+    /** Install/upgrade logic; may only be called from [work]. */
+    private lateinit var installer: RuntimeInstaller
+
+    /** Host process factory; may only be called from [work]. */
+    private lateinit var hostRunner: DshProcess
+
+    /** Single thread that owns install, launch and stop. */
+    private val work: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dsh-runtime").apply { isDaemon = true }
+    }
+
+    /** Watchdog for a handshake that never completes. */
+    private val watchdog: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "dsh-runtime-watchdog").apply { isDaemon = true }
+    }
+
+    /** Guards [subscribers] and [currentState] mutations. */
+    private val stateLock = Any()
+
+    /** UI processes currently mirroring state. */
+    private val subscribers = ArrayList<Messenger>()
+
+    /** Latest published state, the value a fresh subscriber receives immediately. */
+    @Volatile
+    private var currentState: RuntimeState = RuntimeState.NotInstalled
+
+    /** Live Node process, null before a start and after a stop. */
+    @Volatile
+    private var nodeProcess: Process? = null
+
+    /** Server side of the private socket, closed on stop to unblock `accept`. */
+    @Volatile
+    private var socketServer: LocalServerSocket? = null
+
+    /** Accepted socket to the host, used to send `shutdown`. */
+    @Volatile
+    private var socketClient: LocalSocket? = null
+
+    /** True while a stop is in flight, so a deliberate exit is not reported as a crash. */
+    @Volatile
+    private var stopping = false
+
+    /** One-shot sign-in URL published with the last `ready` frame. */
+    @Volatile
+    private var loginUrl: String? = null
+
+    /** Counts down when the host answers `shutdown-complete`. */
+    @Volatile
+    private var shutdownLatch: CountDownLatch? = null
+
+    /** Set once the notification-permission hint has been shown, so it does not repeat. */
+    private var notificationHintShown = false
+
+    /** PID the host announced in its `starting` frame; the only trusted source of it. */
+    @Volatile
+    private var hostPid: Int? = null
+
+    /** Pending handshake watchdog, cancelled once `ready` arrives. */
+    @Volatile
+    private var watchdogTask: ScheduledFuture<*>? = null
+
+    /** Set once a foreground notification was posted, so [onDestroy] can retract it. */
+    @Volatile
+    private var foreground = false
+
+    /** Handler on the main thread: only Messenger plumbing runs there, never install or process work. */
+    private val handler = Handler(Looper.getMainLooper(), Handler.Callback { message ->
+        onClientMessage(message)
+        true
+    })
+
+    /** Binder returned to the UI process. */
+    private val messenger = Messenger(handler)
+
+    override fun onCreate() {
+        super.onCreate()
+        paths = RuntimePaths(filesDir)
+        logs = LogRedactor()
+        installer = RuntimeInstaller(
+            paths = paths,
+            expectedAbi = packagedAbi(),
+            openAsset = { name -> assets.open(name) },
+        )
+        hostRunner = DshProcess(paths, File(applicationInfo.nativeLibraryDir), logs)
+        createNotificationChannel()
+        currentState = readInstalledState()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            RuntimeContract.ACTION_STOP -> {
+                requestStop()
+                return START_NOT_STICKY
+            }
+
+            RuntimeContract.ACTION_RESET -> {
+                requestReset()
+                return START_NOT_STICKY
+            }
+
+            else -> Unit
+        }
+        promoteToForeground()
+        requestStart()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        closeQuietly(socketServer)
+        socketServer = null
+        nodeProcess?.let { process ->
+            if (process.isAlive) hostRunner.terminate(process, hostPid, DESTROY_GRACE_MS)
+        }
+        nodeProcess = null
+        watchdogTask?.cancel(false)
+        watchdog.shutdownNow()
+        work.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- messaging
+
+    /** Handle one message from the UI process. */
+    private fun onClientMessage(message: Message) {
+        when (message.what) {
+            RuntimeContract.MSG_CONNECT -> message.replyTo?.let { target ->
+                addSubscriber(target)
+                send(target, RuntimeContract.MSG_STATE, RuntimeStateCodec.encode(currentState))
+                loginUrl?.let { url -> send(target, RuntimeContract.MSG_LOGIN_URL, url, RuntimeContract.EXTRA_LOGIN_URL) }
+                send(target, RuntimeContract.MSG_LOG_TAIL, encodeLogTail(message.data.getInt("limit", DEFAULT_LOG_TAIL)), RuntimeContract.EXTRA_LOGS)
+            }
+
+            RuntimeContract.MSG_DISCONNECT -> message.replyTo?.let { removeSubscriber(it) }
+            RuntimeContract.MSG_START -> {
+                promoteToForeground()
+                requestStart()
+            }
+
+            RuntimeContract.MSG_STOP -> requestStop()
+            RuntimeContract.MSG_RESET -> requestReset()
+            RuntimeContract.MSG_LOGS -> message.replyTo?.let { target ->
+                send(target, RuntimeContract.MSG_LOG_TAIL, encodeLogTail(message.data.getInt("limit", DEFAULT_LOG_TAIL)), RuntimeContract.EXTRA_LOGS)
+            }
+
+            else -> Unit
+        }
+    }
+
+    /** Register a mirroring client and answer with the current state. */
+    private fun addSubscriber(target: Messenger) {
+        synchronized(stateLock) {
+            if (subscribers.none { it.binder == target.binder }) subscribers.add(target)
+        }
+    }
+
+    /** Drop a client that unbound or died. */
+    private fun removeSubscriber(target: Messenger) {
+        synchronized(stateLock) {
+            subscribers.removeAll { it.binder == target.binder }
+        }
+    }
+
+    /** Send one `Messenger` message, dropping the subscriber when its process is gone. */
+    private fun send(target: Messenger, what: Int, payload: String?, key: String = RuntimeContract.EXTRA_STATE) {
+        val message = Message.obtain(null, what)
+        message.data = Bundle().apply { putString(key, payload) }
+        try {
+            target.send(message)
+        } catch (_: RemoteException) {
+            removeSubscriber(target)
+        }
+    }
+
+    /** Push a state to every subscriber and refresh the notification. */
+    private fun publish(state: RuntimeState) {
+        currentState = state
+        logs.append("[state] ${describe(state)}")
+        val payload = RuntimeStateCodec.encode(state)
+        val targets = synchronized(stateLock) { subscribers.toList() }
+        targets.forEach { send(it, RuntimeContract.MSG_STATE, payload) }
+        updateNotification(state)
+    }
+
+    // ------------------------------------------------------------------ runtime
+
+    /** Queue a start; a no-op when the host is already alive. */
+    private fun requestStart() {
+        work.execute {
+            val live = nodeProcess
+            if (live != null && live.isAlive) {
+                publish(currentState)
+                return@execute
+            }
+            startRuntime()
+        }
+    }
+
+    /** Install if needed, then launch the host. Runs on [work]. */
+    private fun startRuntime() {
+        stopping = false
+        val outcome = try {
+            installer.ensureInstalled { phase, progress -> publish(RuntimeState.Installing(phase, progress)) }
+        } catch (exception: RuntimeInstaller.InstallException) {
+            publish(RuntimeState.Failed(exception.code, exception.message ?: "install failed"))
+            return
+        } catch (exception: IOException) {
+            publish(RuntimeState.Failed(FailureCode.INSTALL_FAILED, exception.message ?: "install failed"))
+            return
+        }
+        if (outcome.extracted) logs.append("[install] extracted in ${outcome.elapsedMillis} ms")
+        publish(RuntimeState.Installed(outcome.manifest.dshVersion))
+        if (stopping) return
+        launchRuntime()
+    }
+
+    /** Spawn Node, accept its private connection and supervise the handshake. Runs on [work]. */
+    private fun launchRuntime() {
+        paths.prepareDirectories()
+        hostRunner.clearPid()
+        hostRunner.linkTools()
+        val server = try {
+            LocalServerSocket(paths.socketName)
+        } catch (exception: IOException) {
+            publish(RuntimeState.Failed(FailureCode.IPC_FAILED, "cannot open the private socket: ${exception.message}"))
+            return
+        }
+        socketServer = server
+        shutdownLatch = CountDownLatch(1)
+        loginUrl = null
+        hostPid = null
+        publish(RuntimeState.Starting)
+        val launched = try {
+            hostRunner.launch(hostRunner.spec())
+        } catch (exception: IOException) {
+            closeQuietly(server)
+            socketServer = null
+            publish(RuntimeState.Failed(FailureCode.NODE_MISSING, exception.message ?: "cannot execute the bundled node"))
+            return
+        }
+        nodeProcess = launched
+        logs.append("[host] launched")
+        scheduleWatchdog(launched)
+        try {
+            supervise(server, launched)
+        } finally {
+            watchdogTask?.cancel(false)
+            recycle(server, launched)
+        }
+    }
+
+    /** Read protocol frames until the host closes the socket. Runs on [work]. */
+    private fun supervise(server: LocalServerSocket, launched: Process) {
+        val client = try {
+            server.accept()
+        } catch (exception: IOException) {
+            if (!stopping) {
+                publish(RuntimeState.Failed(FailureCode.HANDSHAKE_TIMEOUT, "the host never connected to the shell"))
+            }
+            return
+        }
+        socketClient = client
+        val reader = BufferedReader(InputStreamReader(client.inputStream, Charsets.UTF_8))
+        while (true) {
+            val line = try {
+                reader.readLine()
+            } catch (_: IOException) {
+                null
+            } ?: break
+            when (val frame = HostFrameCodec.parse(line)) {
+                is HostFrame.Starting -> {
+                    if (frame.protocolVersion != HostFrameCodec.PROTOCOL_VERSION) {
+                        if (!stopping) {
+                            publish(
+                                RuntimeState.Failed(
+                                    FailureCode.HANDSHAKE_FAILED,
+                                    "host speaks protocol ${frame.protocolVersion}, the app expects ${HostFrameCodec.PROTOCOL_VERSION}",
+                                ),
+                            )
+                        }
+                        return
+                    }
+                    frame.runtimeVersion?.let { logs.append("[ipc] host runtime $it") }
+                    val announced = frame.pid.toInt().takeIf { it > 0 }
+                    if (announced != null && announced != hostPid) {
+                        hostPid = announced
+                        hostRunner.recordPid(announced)
+                        logs.append("[ipc] host pid $announced")
+                    }
+                }
+
+                is HostFrame.Ready -> onReady(launched, frame)
+                is HostFrame.Fatal -> {
+                    publish(RuntimeState.Failed(mapFatal(frame.code), frame.message))
+                    shutdownLatch?.countDown()
+                    return
+                }
+
+                is HostFrame.ShutdownComplete -> {
+                    logs.append("[ipc] shutdown complete (exit ${frame.exitCode}, clean=${frame.clean})")
+                    shutdownLatch?.countDown()
+                    return
+                }
+
+                null -> logs.append("[ipc] ignored frame: ${line.take(MAX_IGNORED_FRAME_CHARS)}")
+            }
+        }
+        shutdownLatch?.countDown()
+        if (stopping) return
+        if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
+            val exit = exitCodeOf(launched)
+            publish(
+                RuntimeState.Failed(
+                    FailureCode.PROCESS_EXITED,
+                    if (exit == null) "the host stopped unexpectedly" else "the host stopped unexpectedly (exit $exit)",
+                ),
+            )
+        }
+    }
+
+    /** Publish the settled address and hand the one-shot sign-in URL to the UI. */
+    private fun onReady(launched: Process, frame: HostFrame.Ready) {
+        val pid = frame.pid?.toInt() ?: hostPid ?: -1
+        if (pid > 0 && pid != hostPid) {
+            hostPid = pid
+            hostRunner.recordPid(pid)
+        }
+        val url = awaitLoginUrl()
+        loginUrl = url
+        publish(RuntimeState.Running(frame.host, frame.port, pid.toLong()))
+        url?.let { broadcastLoginUrl(it) }
+        logs.append("[ipc] ready on ${frame.host}:${frame.port} (pid $pid)")
+    }
+
+    /** Read the bootstrap's private sign-in hand-off, retrying briefly because `ready` races the rename. */
+    private fun awaitLoginUrl(): String? {
+        repeat(LOGIN_URL_ATTEMPTS) {
+            val file = paths.loginUrl
+            if (file.isFile) {
+                val text = try {
+                    file.readText().trim()
+                } catch (_: IOException) {
+                    null
+                }
+                if (!text.isNullOrEmpty()) {
+                    file.delete()
+                    return text
+                }
+            }
+            Thread.sleep(LOGIN_URL_RETRY_MS)
+        }
+        return null
+    }
+
+    /** Send the one-shot URL to an already connected subscriber. */
+    private fun broadcastLoginUrl(url: String) {
+        val targets = synchronized(stateLock) { subscribers.toList() }
+        targets.forEach { send(it, RuntimeContract.MSG_LOGIN_URL, url, RuntimeContract.EXTRA_LOGIN_URL) }
+    }
+
+    /** Stop the host: `shutdown` frame, wait for the answer, then escalate to signals. Runs on [work]. */
+    private fun requestStop() {
+        work.execute {
+            stopping = true
+            if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
+                publish(RuntimeState.Stopping)
+            }
+            val client = socketClient
+            if (client != null) {
+                try {
+                    val frame = HostFrameCodec.requestShutdown("foreground service stopped", SHUTDOWN_GRACE_MS)
+                    client.outputStream.apply {
+                        write((frame + "\n").toByteArray(Charsets.UTF_8))
+                        flush()
+                    }
+                } catch (_: IOException) {
+                    // The socket is already gone; the signal path below still stops the process.
+                }
+            }
+            val answered = shutdownLatch?.await(SHUTDOWN_GRACE_MS, TimeUnit.MILLISECONDS) ?: false
+            val launched = nodeProcess
+            if (launched != null) {
+                if (answered) {
+                    hostRunner.awaitExit(launched, SHUTDOWN_GRACE_MS)
+                }
+                if (launched.isAlive) hostRunner.terminate(launched, hostPid, SHUTDOWN_GRACE_MS)
+            }
+            nodeProcess = null
+            shutdownLatch = null
+            closeQuietly(socketServer)
+            socketServer = null
+            closeQuietly(socketClient)
+            socketClient = null
+            hostRunner.clearPid()
+            publish(if (installer.isInstalled()) readInstalledState() else RuntimeState.NotInstalled)
+            demoteFromForeground()
+            stopSelf()
+        }
+    }
+
+    /** Stop, then delete the installed tree so the next start extracts from the APK again. */
+    private fun requestReset() {
+        work.execute {
+            stopping = true
+            val launched = nodeProcess
+            if (launched != null) {
+                if (launched.isAlive) hostRunner.terminate(launched, hostPid, RESET_GRACE_MS)
+            }
+            nodeProcess = null
+            shutdownLatch = null
+            closeQuietly(socketServer)
+            socketServer = null
+            closeQuietly(socketClient)
+            socketClient = null
+            hostRunner.clearPid()
+            installer.reset()
+            publish(RuntimeState.NotInstalled)
+            demoteFromForeground()
+            stopSelf()
+        }
+    }
+
+    /** Fail the handshake when `ready` never arrives, and stop whatever is left. */
+    private fun scheduleWatchdog(launched: Process) {
+        watchdogTask = watchdog.schedule({
+            if (currentState is RuntimeState.Running || currentState is RuntimeState.Stopping) return@schedule
+            if (!launched.isAlive) return@schedule
+            publish(RuntimeState.Failed(FailureCode.HANDSHAKE_TIMEOUT, "the host did not report readiness within ${READY_TIMEOUT_MS / 1000} s"))
+            closeQuietly(socketServer)
+            hostRunner.terminate(launched, hostPid, WATCHDOG_KILL_MS)
+        }, READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    /** Close the socket pair and make sure nothing of the host survives. */
+    private fun recycle(server: LocalServerSocket, launched: Process) {
+        closeQuietly(server)
+        if (socketServer === server) socketServer = null
+        closeQuietly(socketClient)
+        socketClient = null
+        if (launched.isAlive) {
+            hostRunner.terminate(launched, hostPid, DESTROY_GRACE_MS)
+        } else {
+            hostRunner.clearPid()
+        }
+        if (nodeProcess === launched) nodeProcess = null
+    }
+
+    // ------------------------------------------------------------- notification
+
+    /** Post the foreground notification; task 04 §2.3 requires it to be visible while the host runs. */
+    private fun promoteToForeground() {
+        hintWhenNotificationsAreDenied()
+        val notification = buildNotification(currentState)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(RuntimeContract.NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(RuntimeContract.NOTIFICATION_ID, notification)
+            }
+            foreground = true
+        } catch (exception: RuntimeException) {
+            publish(RuntimeState.Failed(FailureCode.SERVICE_UNAVAILABLE, exception.message ?: "the platform refused the foreground service"))
+            stopSelf()
+        }
+    }
+
+    /**
+     * Android 13+ hides foreground notifications when `POST_NOTIFICATIONS` is denied.
+     * The host still runs — task 04 §5.3 only forbids crashing or pretending the
+     * notification exists — so this explains the missing shade entry once per start.
+     */
+    private fun hintWhenNotificationsAreDenied() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationHintShown) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        notificationHintShown = true
+        logs.append("[service] notifications are denied; the host still runs, its state stays in the app")
+        Toast.makeText(applicationContext, getString(R.string.notification_permission_hint), Toast.LENGTH_LONG).show()
+    }
+
+    /** Retract the notification once nothing is running, so the shade does not keep a stale entry. */
+    private fun demoteFromForeground() {
+        if (!foreground) return
+        foreground = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    /** Refresh the notification text for the new state. */
+    private fun updateNotification(state: RuntimeState) {
+        if (!foreground) return
+        getSystemService(NotificationManager::class.java).notify(RuntimeContract.NOTIFICATION_ID, buildNotification(state))
+    }
+
+    /** Build the ongoing notification for [state]. */
+    private fun buildNotification(state: RuntimeState): Notification {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = Notification.Builder(this, RuntimeContract.NOTIFICATION_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(notificationText(state))
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
+    }
+
+    /** Localized one-line description of [state] for the notification. */
+    private fun notificationText(state: RuntimeState): String = when (state) {
+        is RuntimeState.Running -> getString(R.string.notification_text_running, state.host, state.port)
+        is RuntimeState.Failed -> getString(R.string.notification_text_failed)
+        RuntimeState.Starting, is RuntimeState.Installing, RuntimeState.Stopping -> getString(R.string.notification_text_starting)
+        else -> getString(R.string.notification_text_idle)
+    }
+
+    /** Create the low-importance channel the host notification uses. */
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            RuntimeContract.NOTIFICATION_CHANNEL,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notification_channel_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    // ------------------------------------------------------------------- helpers
+
+    /** The state a start would begin from, based on what is on disk. */
+    private fun readInstalledState(): RuntimeState {
+        val manifest = installer.readCurrent() ?: return RuntimeState.NotInstalled
+        return RuntimeState.Installed(manifest.dshVersion)
+    }
+
+    /** ABI directory the APK ships, which is exactly what the packer built. */
+    private fun packagedAbi(): String {
+        val libraryDir = File(applicationInfo.nativeLibraryDir)
+        return if (File(libraryDir, "libdsh_node.so").exists()) {
+            libraryDir.name
+        } else {
+            Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        }
+    }
+
+    /** Short, secret-free description of a state for the log ring. */
+    private fun describe(state: RuntimeState): String = when (state) {
+        is RuntimeState.Installing -> "installing ${state.phase.wire} ${(state.progress * 100).toInt()}%"
+        is RuntimeState.Installed -> "installed ${state.version}"
+        is RuntimeState.Running -> "running on ${state.host}:${state.port} pid ${state.pid}"
+        is RuntimeState.Failed -> "failed ${state.code.wire}: ${state.message}"
+        else -> state.toString()
+    }
+
+    /** JSON payload of the newest [limit] log lines plus the sequence of the first one. */
+    private fun encodeLogTail(limit: Int): String {
+        val tail = logs.snapshot().takeLast(limit.coerceIn(1, MAX_LOG_TAIL))
+        val lines = JSONArray()
+        tail.forEach { entry -> lines.put(JSONObject().put("seq", entry.seq).put("line", entry.line)) }
+        return JSONObject().put("lines", lines).toString()
+    }
+
+    /** Exit code when the process already terminated, null while it still runs. */
+    private fun exitCodeOf(process: Process): Int? = try {
+        if (process.isAlive) null else process.exitValue()
+    } catch (_: IllegalThreadStateException) {
+        null
+    }
+
+    /** Map the bootstrap's `fatal.code` onto the shell's failure vocabulary. */
+    private fun mapFatal(code: String): FailureCode = when (code) {
+        "READY_TIMEOUT" -> FailureCode.HANDSHAKE_TIMEOUT
+        "IPC_UNAVAILABLE" -> FailureCode.IPC_FAILED
+        else -> FailureCode.HANDSHAKE_FAILED
+    }
+
+    /** Close anything closeable, ignoring the already-closed case. */
+    private fun closeQuietly(closeable: AutoCloseable?) {
+        try {
+            closeable?.close()
+        } catch (_: IOException) {
+            // Closing a socket that the peer already closed is the normal path.
+        }
+    }
+
+    private companion object {
+        /** Time the host gets to answer `ready`; the bootstrap's own deadline is 240 s. */
+        const val READY_TIMEOUT_MS = 260_000L
+
+        /** How long the host gets after `shutdown` before SIGTERM. */
+        const val SHUTDOWN_GRACE_MS = 5_000L
+
+        /** SIGTERM budget during a normal stop. */
+        const val DESTROY_GRACE_MS = 1_000L
+
+        /** SIGKILL budget after a watchdog failure. */
+        const val WATCHDOG_KILL_MS = 1_000L
+
+        /** Budget when the user explicitly resets the runtime. */
+        const val RESET_GRACE_MS = 2_000L
+
+        /** Default number of log lines handed to a subscriber. */
+        const val DEFAULT_LOG_TAIL = 200
+
+        /** Upper bound for a log tail request. */
+        const val MAX_LOG_TAIL = 2_000
+
+        /** Unparsed frames are logged truncated so the ring stays readable. */
+        const val MAX_IGNORED_FRAME_CHARS = 200
+
+        /** How often the shell re-checks the sign-in hand-off file after `ready`. */
+        const val LOGIN_URL_ATTEMPTS = 10
+
+        /** Delay between those checks. */
+        const val LOGIN_URL_RETRY_MS = 50L
+    }
+}

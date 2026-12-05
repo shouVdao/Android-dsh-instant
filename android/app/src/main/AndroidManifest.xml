@@ -6,6 +6,11 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- 任务 04：本地宿主的前台服务。POST_NOTIFICATIONS 被拒绝时服务仍需保持运行，只失去通知可见性。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
@@ -33,6 +38,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            本地宿主运行在独立进程 :host，WebView 渲染进程崩溃或回收不会带走 Node，
+            反之 Node 崩溃也不会带走界面（任务 04 §2.3）。
+        -->
+        <service
+            android:name=".runtime.DshHostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":host">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the bundled DeepSeek Harness Node runtime and its local web UI on 127.0.0.1 for the in-app browser. The user starts it explicitly from the local engine entry and it stops when they stop it or close the app." />
+        </service>
     </application>
 
 </manifest>

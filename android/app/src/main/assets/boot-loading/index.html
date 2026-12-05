@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>启动本地宿主</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --fg: #14171c;
+      --muted: #5b6472;
+      --line: #d9dde3;
+      --card: #ffffff;
+      --accent: #2f6df6;
+      --danger: #c23b30;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1216;
+        --fg: #e7eaf0;
+        --muted: #9aa4b2;
+        --line: #262c35;
+        --card: #151a21;
+        --accent: #6f9bff;
+        --danger: #ff8a7a;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font: 15px/1.5 system-ui, -apple-system, "Noto Sans SC", "Segoe UI", sans-serif;
+      -webkit-text-size-adjust: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    main {
+      flex: 1;
+      padding: max(24px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 720px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .brand { display: flex; align-items: baseline; gap: 8px; }
+    .brand h1 { font-size: 19px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .phase { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+    .spinner {
+      width: 16px; height: 16px; border-radius: 50%;
+      border: 2px solid var(--line); border-top-color: var(--accent);
+      animation: spin .9s linear infinite; flex: none;
+    }
+    .phase.failed { color: var(--danger); }
+    .phase.failed .spinner, .phase.done .spinner { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+    .bar > i {
+      display: block; height: 100%; width: 0;
+      background: var(--accent); border-radius: inherit;
+      transition: width .25s ease;
+    }
+    .bar.indeterminate > i {
+      width: 35%;
+      animation: slide 1.4s ease-in-out infinite;
+    }
+    @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+    .meta { display: flex; gap: 14px; color: var(--muted); font-size: 12.5px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      font: inherit; padding: 9px 16px; border-radius: 10px; cursor: pointer;
+      border: 1px solid var(--line); background: var(--card); color: var(--fg);
+    }
+    button.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+    button.danger { color: var(--danger); }
+    button:active { transform: translateY(1px); }
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .card h2 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .3px; }
+    .error { color: var(--danger); font-size: 13.5px; word-break: break-word; }
+    pre {
+      margin: 0; padding: 0; max-height: 34vh; overflow: auto; font-size: 11.5px; line-height: 1.45;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre-wrap; word-break: break-all; color: var(--muted);
+    }
+    .hidden { display: none !important; }
+    .hint { font-size: 12.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">
+      <h1>启动本地宿主</h1>
+      <span id="version"></span>
+    </div>
+
+    <div id="phase" class="phase">
+      <div class="spinner"></div>
+      <div id="phaseText">正在准备运行时…</div>
+    </div>
+
+    <div id="bar" class="bar indeterminate"><i></i></div>
+
+    <div class="meta">
+      <span id="step">步骤 1/4</span>
+      <span id="elapsed">已用时 0 秒</span>
+      <span id="detail"></span>
+    </div>
+
+    <div id="errorCard" class="card hidden">
+      <h2>启动失败</h2>
+      <div id="errorText" class="error"></div>
+      <div class="hint">可以先重试；如果反复失败，重置运行时后重新解压一次 APK 内的运行时。</div>
+    </div>
+
+    <div class="actions">
+      <button id="retry" class="primary hidden" type="button">重试</button>
+      <button id="reset" class="danger hidden" type="button">重置运行时</button>
+      <button id="toggleLogs" type="button">查看日志</button>
+    </div>
+
+    <section id="logCard" class="card hidden">
+      <h2>启动日志</h2>
+      <pre id="logText"></pre>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var PHASES = {
+        "verifying-archive": ["校验安装包", 1],
+        "extracting": ["解压运行时", 2],
+        "verifying-manifest": ["校验运行时清单", 3],
+        "committing": ["原子提交", 4],
+        "cleaning": ["清理旧版本", 4]
+      };
+
+      var started = Date.now();
+      var timer = null;
+      var logsOpen = false;
+      var finished = false;
+      var elements = {
+        phase: document.getElementById("phase"),
+        phaseText: document.getElementById("phaseText"),
+        bar: document.getElementById("bar"),
+        barFill: document.querySelector("#bar > i"),
+        step: document.getElementById("step"),
+        elapsed: document.getElementById("elapsed"),
+        detail: document.getElementById("detail"),
+        version: document.getElementById("version"),
+        errorCard: document.getElementById("errorCard"),
+        errorText: document.getElementById("errorText"),
+        retry: document.getElementById("retry"),
+        reset: document.getElementById("reset"),
+        toggleLogs: document.getElementById("toggleLogs"),
+        logCard: document.getElementById("logCard"),
+        logText: document.getElementById("logText")
+      };
+
+      function tick() {
+        var seconds = Math.round((Date.now() - started) / 1000);
+        elements.elapsed.textContent = "已用时 " + seconds + " 秒";
+        if (seconds >= 25 && !finished) {
+          elements.detail.textContent = "首次启动需要解压约 260 MB 的运行时，请保持屏幕常亮";
+        }
+      }
+
+      function setProgress(value, indeterminate) {
+        if (indeterminate) {
+          elements.bar.classList.add("indeterminate");
+          elements.barFill.style.width = "";
+          return;
+        }
+        elements.bar.classList.remove("indeterminate");
+        elements.barFill.style.width = Math.max(0, Math.min(1, value)) * 100 + "%";
+      }
+
+      function showActions(on) {
+        elements.retry.classList.toggle("hidden", !on);
+        elements.reset.classList.toggle("hidden", !on);
+      }
+
+      function fail(message) {
+        finished = true;
+        elements.phase.classList.add("failed");
+        elements.phaseText.textContent = "本地宿主没有启动";
+        elements.errorText.textContent = message || "未知错误";
+        elements.errorCard.classList.remove("hidden");
+        showActions(true);
+        setProgress(0, false);
+      }
+
+      function succeed(host, port) {
+        finished = true;
+        elements.phase.classList.add("done");
+        elements.phaseText.textContent = "本地宿主已就绪";
+        elements.detail.textContent = host + ":" + port;
+        setProgress(1, false);
+        showActions(false);
+      }
+
+      function applyState(json) {
+        var state;
+        try { state = JSON.parse(json); } catch (error) { return; }
+        if (!state || !state.state) return;
+        if (state.state === "failed") {
+          fail(state.message || state.code);
+          return;
+        }
+        if (state.state === "running") {
+          succeed(state.host, state.port);
+          return;
+        }
+        if (state.state === "installing") {
+          var phase = PHASES[state.phase] || ["准备运行时", 1];
+          elements.phaseText.textContent = phase[0] + "…";
+          elements.step.textContent = "步骤 " + phase[1] + "/4";
+          setProgress(state.progress || 0, !state.progress);
+          return;
+        }
+        if (state.state === "installed") {
+          elements.phaseText.textContent = "运行时已就绪，正在启动宿主…";
+          elements.step.textContent = "步骤 4/4";
+          elements.version.textContent = "dsh " + (state.version || "");
+          setProgress(1, false);
+          return;
+        }
+        if (state.state === "starting") {
+          elements.phaseText.textContent = "正在启动 Node 宿主…";
+          elements.step.textContent = "步骤 4/4";
+          setProgress(0, true);
+          return;
+        }
+        if (state.state === "stopping") {
+          elements.phaseText.textContent = "正在停止本地宿主…";
+          setProgress(0, true);
+          return;
+        }
+        if (state.state === "not-installed") {
+          elements.phaseText.textContent = "等待解压运行时…";
+          elements.step.textContent = "步骤 1/4";
+          setProgress(0, true);
+        }
+      }
+
+      function renderLogs(lines) {
+        if (!Array.isArray(lines)) return;
+        elements.logText.textContent = lines.join("\n");
+        if (logsOpen) elements.logText.scrollTop = elements.logText.scrollHeight;
+      }
+
+      elements.toggleLogs.addEventListener("click", function () {
+        logsOpen = !logsOpen;
+        elements.logCard.classList.toggle("hidden", !logsOpen);
+        elements.toggleLogs.textContent = logsOpen ? "收起日志" : "查看日志";
+        if (logsOpen && window.DshBoot) window.DshBoot.requestLogs();
+      });
+
+      elements.retry.addEventListener("click", function () {
+        finished = false;
+        started = Date.now();
+        elements.errorCard.classList.add("hidden");
+        elements.phase.classList.remove("failed");
+        elements.phaseText.textContent = "正在重新启动…";
+        showActions(false);
+        setProgress(0, true);
+        if (window.DshBoot) window.DshBoot.retry();
+      });
+
+      elements.reset.addEventListener("click", function () {
+        if (!window.confirm("重置会删除已解压的运行时（不会删除会话和凭据），并重新解压一次。继续？")) return;
+        finished = false;
+        started = Date.now();
+        elements.errorCard.classList.add("hidden");
+        elements.phase.classList.remove("failed");
+        elements.phaseText.textContent = "正在重置运行时…";
+        showActions(false);
+        setProgress(0, true);
+        if (window.DshBoot) window.DshBoot.reset();
+      });
+
+      window.DshBootPage = {
+        setState: applyState,
+        setLogs: renderLogs,
+        setHint: function (text) { elements.detail.textContent = text; }
+      };
+
+      timer = window.setInterval(tick, 1000);
+      tick();
+    })();
+  </script>
+</body>
+</html>

@@ -48,6 +48,8 @@ import dev.dshinstant.app.R
 import dev.dshinstant.app.hosts.FilesHostStore
 import dev.dshinstant.app.hosts.HostController
 import dev.dshinstant.app.hosts.HostEntry
+import dev.dshinstant.app.runtime.RuntimeClient
+import dev.dshinstant.app.runtime.RuntimeState
 import dev.dshinstant.app.ui.HostBarView
 import java.io.File
 
@@ -75,6 +77,24 @@ class MainActivity : Activity() {
     private var pendingMediaRequest: PermissionRequest? = null
 
     private val backRouter = BackRouter()
+
+    /** Mirror of the `:host` service that owns the bundled runtime. */
+    private lateinit var runtime: RuntimeClient
+
+    /** Asset-backed page shown while the runtime extracts and Node boots (task 04 §2.4). */
+    private val bootPage by lazy { BootLoadingPage(this) }
+
+    /** Whether the WebView currently shows [bootPage] instead of a product origin. */
+    private var bootPageVisible = false
+
+    /** Actions the loading page can trigger through its JavaScript bridge. */
+    private val bootBridge = object : BootLoadingPage.Bridge {
+        override fun retry() = runtime.start()
+
+        override fun reset() = runtime.reset()
+
+        override fun requestLogs() = runtime.requestLogs()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,6 +124,16 @@ class MainActivity : Activity() {
         ensureWebView()
         observeConnectivity()
 
+        runtime = RuntimeClient(this)
+        runtime.onState = { state -> onRuntimeState(state) }
+        runtime.onLoginUrl = { url -> if (bootPageVisible) switchToLocalHost(url) }
+        runtime.onLogs = { lines ->
+            val view = web
+            if (view != null && bootPageVisible) bootPage.pushLogs(view, lines)
+        }
+        // Binding only reads the current state; the runtime starts when the user asks for it.
+        runtime.connect()
+
         if (savedInstanceState == null) {
             val selected = hosts.selected()
             if (selected == null) {
@@ -129,6 +159,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        runtime.disconnect()
         (getSystemService(ConnectivityManager::class.java))?.let { manager ->
             runCatching { manager.unregisterNetworkCallback(networkCallback) }
         }
@@ -205,8 +236,84 @@ class MainActivity : Activity() {
         view.loadUrl(url)
     }
 
+    // ── Local runtime (task 04) ─────────────────────────────────────────────────────
+
+    /**
+     * Open the bundled local host.
+     *
+     * The asset loading page is rendered first and the foreground service is asked to
+     * install (cold start) and boot Node at the same time — task 04 §2.4 requires the
+     * progress page and the process start to run in parallel instead of serially.
+     */
+    private fun openLocalHost() {
+        hostListDialog?.dismiss()
+        showBootPage()
+        if (!runtime.isBound) runtime.connect()
+        requestNotificationPermission()
+        runtime.start()
+    }
+
+    /**
+     * Ask for `POST_NOTIFICATIONS` once, on API 33+.
+     *
+     * The foreground service works without it — the notification is simply invisible,
+     * which the service explains with a toast (task 04 §5.3) — so the answer is never
+     * needed here and a denial must not block the start.
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    }
+
+    /** Show the asset-backed progress page, replacing whatever the WebView displayed. */
+    private fun showBootPage() {
+        val view = ensureWebView()
+        val html = bootPage.load()
+        bootPageVisible = true
+        currentOrigin = null
+        pageFailed = false
+        reloadWhenOnline = false
+        bootPage.attach(view, bootBridge)
+        bar.render(getString(R.string.host_list_local), deviceOnline)
+        view.loadDataWithBaseURL(bootPage.baseUrl(), html, "text/html", "utf-8", null)
+        runtime.requestLogs()
+    }
+
+    /** Leave the loading page for the real local origin; the bridge goes away with it. */
+    private fun switchToLocalHost(url: String) {
+        if (!bootPageVisible) return
+        bootPageVisible = false
+        val view = ensureWebView()
+        bootPage.detach(view)
+        navigate(url)
+    }
+
+    /** Push runtime state to the loading page and switch to the product once it is reachable. */
+    private fun onRuntimeState(state: RuntimeState) {
+        val view = web
+        if (view != null && bootPageVisible) bootPage.pushState(view, state)
+        when (state) {
+            is RuntimeState.Running -> {
+                val url = runtime.loginUrl
+                if (url != null) {
+                    switchToLocalHost(url)
+                } else if (view != null && bootPageVisible) {
+                    bootPage.pushHint(view, getString(R.string.boot_login_ready_missing))
+                }
+            }
+
+            is RuntimeState.Failed -> toast(state.message)
+            else -> Unit
+        }
+    }
+
     private fun reloadHost() {
         val view = ensureWebView()
+        if (bootPageVisible) {
+            showBootPage()
+            return
+        }
         when {
             currentOrigin == null -> showHostList()
             view.url == null -> navigate(currentOrigin!!)
@@ -244,18 +351,20 @@ class MainActivity : Activity() {
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             pageFailed = false
-            bar.render(hosts.selected()?.name, deviceOnline)
+            bar.render(hostBarName(), deviceOnline)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
-            if (!pageFailed) bar.render(hosts.selected()?.name, deviceOnline)
+            if (!pageFailed) bar.render(hostBarName(), deviceOnline)
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (!request.isForMainFrame) return
+            // The loading page is in-memory data and never returns a main-frame network error.
+            if (bootPageVisible) return
             pageFailed = true
             reloadWhenOnline = true
-            bar.render(hosts.selected()?.name, false)
+            bar.render(hostBarName(), false)
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
@@ -283,7 +392,12 @@ class MainActivity : Activity() {
         content.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             ensureWebView()
-            currentOrigin?.let { origin -> web?.loadUrl(origin) }
+            if (bootPageVisible) {
+                // The loading page lives in memory, so it has to be re-rendered by hand.
+                showBootPage()
+            } else {
+                currentOrigin?.let { origin -> web?.loadUrl(origin) }
+            }
         }, RENDERER_RESTART_DELAY_MS)
     }
 
@@ -424,6 +538,13 @@ class MainActivity : Activity() {
             super.onBackPressed()
             return
         }
+        if (bootPageVisible) {
+            // Leaving the progress page must not stop the host: the service keeps installing.
+            bootPageVisible = false
+            bar.render(null, deviceOnline)
+            showHostList()
+            return
+        }
         if (backProbeInFlight) return
         backProbeInFlight = true
         view.evaluateJavascript(OverlayProbe.PROBE) { raw ->
@@ -456,7 +577,7 @@ class MainActivity : Activity() {
         hostListDialog?.dismiss()
         val stored = hosts.hosts()
         val labels = mutableListOf<String>()
-        labels += "${getString(R.string.host_list_local)} · ${getString(R.string.host_list_local_unavailable)}"
+        labels += "${getString(R.string.host_list_local)} · ${getString(R.string.host_list_local_ready)}"
         for (host in stored) {
             labels += if (host.id == hosts.selected()?.id) {
                 "${host.name}  ·  ${getString(R.string.host_list_current)}"
@@ -472,7 +593,7 @@ class MainActivity : Activity() {
             .setTitle(R.string.host_list_title)
             .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)) { _, which ->
                 if (which == 0) {
-                    toast(R.string.host_list_local_unavailable)
+                    openLocalHost()
                 } else {
                     val host = stored.getOrNull(which - 1) ?: return@setAdapter
                     selectHost(host)
@@ -741,11 +862,16 @@ class MainActivity : Activity() {
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
+    /** Name the host bar shows: the loading page borrows the local-engine label. */
+    private fun hostBarName(): String? =
+        if (bootPageVisible) getString(R.string.host_list_local) else hosts.selected()?.name
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private companion object {
         const val REQUEST_FILE = 41
         const val REQUEST_MEDIA = 42
+        const val REQUEST_NOTIFICATIONS = 43
         const val RENDERER_RESTART_DELAY_MS = 200L
         const val PREFS = "shell"
         const val KEY_SELECTED_HOST = "selectedHostId"

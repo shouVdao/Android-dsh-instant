@@ -29,6 +29,11 @@ android/**/build/
 # --- Build outputs of the packaged runtime (produced by later tasks) ---
 runtime-builder/out/
 runtime-builder/.cache/
+runtime-builder/*/out/
+runtime-builder/*/.cache/
+runtime-builder/*/.work/
+android/app/src/debug/jniLibs/
+android/app/src/debug/assets/spike/runtime/
 
 # --- Spike evidence: keep compressed copies only ---
 docs/spikes/*.png
