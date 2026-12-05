@@ -320,6 +320,20 @@ class DshHostService : Service() {
             return
         }
         socketClient = client
+        val peer = try {
+            client.peerCredentials
+        } catch (_: IOException) {
+            null
+        }
+        if (peer == null || peer.uid != android.os.Process.myUid()) {
+            // Abstract Unix sockets are reachable by name from every app on the device,
+            // and this name is derived from a predictable files/ path, so a foreign
+            // connection must never be allowed to drive the runtime (task 04 §3).
+            logs.append("[ipc] rejected a connection from uid ${peer?.uid ?: "unknown"}")
+            closeQuietly(client)
+            publish(RuntimeState.Failed(FailureCode.HANDSHAKE_FAILED, "a foreign process connected to the private host socket"))
+            return
+        }
         val reader = BufferedReader(InputStreamReader(client.inputStream, Charsets.UTF_8))
         while (true) {
             val line = try {
