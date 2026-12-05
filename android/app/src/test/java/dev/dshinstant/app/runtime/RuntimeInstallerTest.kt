@@ -21,18 +21,27 @@ class RuntimeInstallerTest {
 
     private val opens = mutableListOf<String>()
 
+    /** Archive opens only: the sidecar probe is bookkeeping, not an extraction. */
+    private val zipOpens: List<String>
+        get() = opens.filter { it.endsWith(".zip") }
+
     private fun install(
         bytes: ByteArray = RuntimeArchiveFixture.build(),
         paths: RuntimePaths = RuntimePaths(temporary.newFolder()),
         expectedAbi: String = RuntimeArchiveFixture.ABI,
         expectedNodeVersion: String? = RuntimeArchiveFixture.NODE_VERSION,
+        sidecar: ByteArray? = null,
     ): Pair<RuntimeInstaller, RuntimePaths> {
         val installer = RuntimeInstaller(
             paths = paths,
             expectedAbi = expectedAbi,
             openAsset = { name ->
                 opens += name
-                ByteArrayInputStream(bytes)
+                when {
+                    name.endsWith(".manifest.json") ->
+                        ByteArrayInputStream(sidecar ?: ByteArray(0))
+                    else -> ByteArrayInputStream(bytes)
+                }
             },
             expectedNodeVersion = expectedNodeVersion,
             syncPath = { _ -> },
@@ -47,14 +56,14 @@ class RuntimeInstallerTest {
         val first = installer.ensureInstalled()
         assertTrue(first.extracted)
         assertEquals(RuntimeArchiveFixture.DSH_VERSION, first.manifest.dshVersion)
-        assertEquals(listOf("runtime/dsh-runtime-arm64-v8a.zip"), opens)
+        assertEquals(listOf("runtime/dsh-runtime-arm64-v8a.zip"), zipOpens)
         assertTrue(paths.versionMarker.isFile)
         assertTrue(File(paths.current, "android/host-bootstrap.mjs").isFile)
         assertFalse("a verified install must not keep staging", paths.staging.exists())
 
         val second = installer.ensureInstalled()
         assertFalse(second.extracted)
-        assertEquals(1, opens.size)
+        assertEquals(1, zipOpens.size)
         assertTrue(installer.isInstalled())
     }
 
@@ -111,7 +120,43 @@ class RuntimeInstallerTest {
         assertTrue(paths.versionMarker.delete())
 
         assertTrue(installer.ensureInstalled().extracted)
-        assertEquals(2, opens.size)
+        assertEquals(2, zipOpens.size)
+    }
+
+    @Test
+    fun replacesALiveTreeWhenThePackagedArchiveChanged() {
+        val fixed = RuntimeArchiveFixture.build(
+            extra = mapOf("android/host-bootstrap.mjs" to "// host bootstrap, fixed\n".toByteArray()),
+        )
+        val (installer, paths) = install(bytes = fixed, sidecar = RuntimeArchiveFixture.sidecar(fixed))
+        assertTrue(installer.ensureInstalled().extracted)
+        assertTrue(File(paths.current, "android/host-bootstrap.mjs").readText().contains("fixed"))
+
+        // An app update ships a different archive. The installed tree is perfectly
+        // self-consistent — its marker matches the manifest inside the same tree — so a
+        // marker-only check would keep booting the stale bootstrap forever.
+        val stale = RuntimeArchiveFixture.build(
+            extra = mapOf("android/host-bootstrap.mjs" to "// host bootstrap, stale\n".toByteArray()),
+        )
+        val upgraded = RuntimeInstaller(
+            paths = paths,
+            expectedAbi = RuntimeArchiveFixture.ABI,
+            openAsset = { name ->
+                val data = if (name.endsWith(".manifest.json")) {
+                    RuntimeArchiveFixture.sidecar(stale)
+                } else {
+                    stale
+                }
+                ByteArrayInputStream(data)
+            },
+            expectedNodeVersion = RuntimeArchiveFixture.NODE_VERSION,
+            syncPath = { _ -> },
+        )
+
+        val outcome = upgraded.ensureInstalled()
+
+        assertTrue("the packaged runtime differs, so it must be extracted again", outcome.extracted)
+        assertTrue(File(paths.current, "android/host-bootstrap.mjs").readText().contains("stale"))
     }
 
     @Test
@@ -139,7 +184,7 @@ class RuntimeInstallerTest {
         assertFalse("a valid previous generation must be reused", outcome.extracted)
         assertTrue(paths.current.isDirectory)
         assertFalse(paths.previous.exists())
-        assertEquals(1, opens.size)
+        assertEquals(1, zipOpens.size)
     }
 
     @Test
@@ -149,7 +194,7 @@ class RuntimeInstallerTest {
         File(paths.current, RuntimeManifest.FILE_NAME).writeText("{}")
 
         assertTrue(installer.ensureInstalled().extracted)
-        assertEquals(2, opens.size)
+        assertEquals(2, zipOpens.size)
         assertTrue(installer.isInstalled())
     }
 

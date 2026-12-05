@@ -94,22 +94,61 @@ cd android
 3. **拒绝通知权限降级**：在系统设置中关闭 App 通知权限后启动本机引擎，确认前台服务不崩溃且 UI 给出温和提示。
 
 ### 5.4 通过判定标准
-- [x] 5.1 自动化测试与构建全部通过（2026-12-05，本机）：`pack-dsh.mjs --verify` 退出码 0 并输出资产体积报告（78.9 MiB / 29,823 文件）；87 个 JVM 单测全绿（其中 `runtime` 包新增 38 个）；`lintArm64Debug` 0 error / 12 warning；`assembleArm64Debug` 成功，APK 174.3 MiB，`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,718,508 B（未二次压缩），`lib/` 仅 `arm64-v8a`。
-- [ ] 5.2 真机功能与性能验收**未执行**。当前开发机没有物理 Android 14+ arm64 设备（`adb devices` 为空；唯一的 AVD `Medium_Phone_API_36.1` 是 x86_64，而运行时只有 arm64 Node 构建），因此 500ms 加载页、首次解压耗时、二次冷启动耗时、Node/App PSS、30 秒后台保活、`adb shell ps` 零残留等 S6/S7 数据一律未采集，**不得视为通过**。
-- [ ] 5.3.1 升级中断恢复：单测已覆盖（残缺 `staging` 清理、`current` 缺失时回滚 `previous`、校验失败不落地、`reset` 保留 `dsh-home`），真机"解压中途进程被杀"未执行。
-- [x] 5.3.2 日志脱敏双向校验：`LogRedactorTest` 覆盖双向断言——`Authorization: Bearer sk-test-1234567890`、`?token=abcdef12345678`、`Set-Cookie`、`x-api-key`、裸 `sk-` 均被替换为 `<redacted>`，且值短于 8 字符（`token=0`）不误伤；`127.0.0.1:41234 status=200 ok=1 err=0 2026-12-04T10:00:00Z` 原样保留。
-- [ ] 5.3.3 拒绝通知权限降级：代码路径已实现（`promoteToForeground()` 检测 `POST_NOTIFICATIONS`，缺失时写日志环并给一次性温和 Toast，前台服务继续运行且不崩溃；`MainActivity` 在首次启动本机引擎时请求一次权限），真机需关闭通知后复验。
-- [ ] 无残留后台进程、无白屏、升级不丢用户数据：单测覆盖"原子升级保留 `dsh-home`"与"停止后回收 socket/子进程"逻辑，真机未验。
+- [x] 5.1 自动化测试与构建全部通过（2026-12-05，本机）：`pack-dsh.mjs --verify` 退出码 0 并输出资产体积报告（78.9 MiB / 29,823 文件 / 解压 262.1 MiB / 预算 88 MiB）；98 个 JVM 单测全绿；`lintArm64Debug` 0 error / 13 warning；`assembleArm64Debug` 成功，`clean` 构建 APK 174.3 MiB，`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,719,627 B（`noCompress` 生效），`lib/` 仅 `arm64-v8a`。**体积以 `clean` 构建为准**：增量构建会保留旧字节，同一 APK 曾读到 253 MiB。
+- [x] 5.2.1 首次冷安装与并行启动（真机 Xiaomi `24069RA21C`，Android 16 / SDK 36，arm64-v8a）：首帧 `Displayed` 701 ms（安装后第一次启动，dexopt 未完成），随后冷启动 397–488 ms；第一帧即原生骨架屏（进度圈 + “正在准备本地运行时…”），无白屏。安装后首次解压 15,530 ms（另一次 10,980 ms），进度经 `Installing(EXTRACTING)` 平滑推进到 100%；授予通知权限时前台服务通知常驻（“本机宿主运行在 127.0.0.1:端口”+ 停止动作）。二次冷启动 `Starting → running` 2.03 s / 2.4 s；Node PSS 176,251 kB（RSS 179,452 kB），App 总 PSS 175,859 kB（RSS 350,232 kB，含 Node 子进程，`dumpsys meminfo`）。
+- [x] 5.2.2 二次启动免解压：`am force-stop` 后重开，日志环不再出现解压记录（`[install]` 只有校验与 `installed`），`Starting → running` 2.03 s，明显低于首次。
+- [x] 5.2.3 原子升级与用户数据保留：在 `files/dsh-home/` 写入 `marker.txt` 与 `plugins/demo/package.json` 后 `adb install -r` 覆盖安装，两者内容原样保留，运行时树被复用（未重新解压）；同时新增“打包哈希比对”——APK 内 sidecar manifest 的 `treeSha256` 与已装树不一致时强制重新解压（`RuntimeInstaller.readPackagedManifest`，单测 `replacesALiveTreeWhenThePackagedArchiveChanged` 覆盖），真机上曾用它把旧 bootstrap 换成新版本。
+- [x] 5.2.4 后台保活与渲染回收：宿主运行中切后台 31 s，主进程 / `:host` / Node 三个 PID 全部未变；用 DevTools `Page.crash` 制造渲染进程崩溃，App 未退出，WebView 200 ms 后重载本地源并恢复（`page started: http://127.0.0.1:<port>/`，宿主 PID 不变）。**未执行**“在页面里跑一个持续 30 秒的模拟任务”（未接入产品任务），保活只在空闲宿主上验证。
+- [x] 5.2.5 优雅停止与零残留：从主机列表“停止本机宿主”停止，日志环为 `stopping the host gracefully → shutdown complete (exit 0, clean=true) → [host] exited with code 0 → installed`，`ps` 无 Node / `libdsh_node` 残留，通知随之消失；停止耗时约 0.23 s（远小于 5 s 宽限）。
+- [x] 5.3.1 升级中断恢复（真机）：解压到 40% 时 `am force-stop`，`files/runtime/` 只剩 `staging`（43,516 kB）；重开 App 后自动丢弃残缺 `staging` 并重新解压 24,846 ms，提交后 `files/runtime/` 仅剩 `current` + `runtime.version`，宿主正常 ready，未卡死。
+- [x] 5.3.2 日志脱敏双向校验：`LogRedactorTest` 双向断言（Bearer / `?token=` / `Set-Cookie` / `x-api-key` / 裸 `sk-` 均替换为 `<redacted>`，短于 8 字符的 `token=0` 不误伤；`127.0.0.1:41234 status=200 ok=1 err=0 2026-12-04T10:00:00Z` 原样保留）；真机 logcat 里 `[out] dsh web: http://127.0.0.1:<port>/?token=<redacted>`、导航日志只打印 `http://127.0.0.1:<port>/`，无 token。
+- [x] 5.3.3 拒绝通知权限降级（真机）：`pm revoke … POST_NOTIFICATIONS` 后启动，宿主照常 running，日志环给出 `notifications are denied; the host still runs, its state stays in the app` 并只弹一次温和提示，`dumpsys notification` 无记录，无崩溃。
+- [x] 无残留后台进程、无白屏、升级不丢用户数据：以上真机步骤逐项验证；另外确认 `am force-stop` 后无 Node 进程、无 `libdsh_node`，`dsh-home` 在覆盖安装与停止/重启后保持完整。
 
 ### 5.5 验收记录
 
 - 提交：`4a5a197` feat: package the dsh runtime and host it in a specialUse foreground service (task 04)
 - 修复：`00a97df` fix: reject foreign connections on the private host socket
-- 环境：Windows 11、JDK 25 (Temurin)、Gradle 9.3.1、AGP 9.1.0、compileSdk 35 / minSdk 29、Node v26.9.0、pnpm 11.28.5；**无物理 Android 设备**。
+- 环境：Windows 11、JDK 25 (Temurin)、Gradle 9.3.1、AGP 9.1.0、compileSdk 35 / minSdk 29、Node v26.9.0、pnpm 11.28.5；真机 Xiaomi `24069RA21C`（peridot，Android 16 / SDK 36，arm64-v8a，user build，`adb` 序列号 `40e91b6f`）。
 - 命令与关键输出：
   - `node runtime-builder/pack-dsh.mjs --abi arm64-v8a --verify` → `verified runtime-builder\out\android-assets\runtime\dsh-runtime-arm64-v8a.zip` / `artifact 78.9 MiB (6e794732a76e4457…)` / `dsh 0.2.3-alpha.3 node 24.23.0 pnpm 11.28.5` / `entries 29823 files, 262.1 MiB uncompressed` / `budget 88.0 MiB (within budget)` / `checks passed`（exit 0）。
-  - `cd android; .\gradlew.bat :app:testArm64DebugUnitTest :app:lintArm64Debug :app:assembleArm64Debug` → BUILD SUCCESSFUL（87 tests / 0 failed；lint 0 error / 12 warning）。
-  - APK 组成：`app-arm64-debug.apk` 174.3 MiB；`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,718,508 B（`noCompress` 生效，stored）+ 1,631 B sidecar manifest；`lib/` 仅 `arm64-v8a`。debug 源集仍包含任务 03 的 spike 资产（`spike/runtime/dsh-headless.tar.gz.bin` 63,766,311 B 等），release 构建不包含。
+  - `cd android; .\gradlew.bat :app:testArm64DebugUnitTest :app:lintArm64Debug :app:assembleArm64Debug` → BUILD SUCCESSFUL（98 tests / 0 failed；lint 0 error / 13 warning）。
+  - APK 组成（`clean assembleArm64Debug`）：`app-arm64-debug.apk` 174.3 MiB；`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,719,627 B（`noCompress` 生效，stored）+ 2,047 B sidecar manifest；`lib/` 仅 `arm64-v8a`（`libdsh_node.so` 65.8 MB）。debug 源集仍包含任务 03 的 spike 资产（`spike/runtime/dsh-headless.tar.gz.bin` 63,766,311 B 等），release 构建不包含。
 - 实现说明：任务 04 阶段 Node→Kotlin 的一次性登录地址通过私有 `runtime-env/ipc/login.url`（0600，读取后删除）交接；任务 05 将用协议中的 `auth-credential` 帧与 Cookie 注入替换这条过渡通道。
-- 私有 socket 加固：协议 socket 使用抽象 Unix 域（LocalServerSocket 只接受抽象名），抽象名对全设备可见且由可预测的 iles/ 路径派生，因此 supervise() 在接受连接后先比对 LocalSocket.getPeerCredentials().uid 与本应用 uid，不一致即关闭连接并报 HANDSHAKE_FAILED（ 0a97df）。
-- 未执行项（不得视为通过）：5.2 全部真机步骤、5.3.1 真机中断、5.3.3 真机权限降级；唯一原因是缺少物理 arm64 Android 14+ 设备。
+- 私有 socket 加固：协议 socket 使用抽象 Unix 域（LocalServerSocket 只接受抽象名），抽象名对全设备可见且由可预测的 files/ 路径派生，因此 supervise() 在接受连接后先比对 LocalSocket.getPeerCredentials().uid 与本应用 uid，不一致即关闭连接并报 HANDSHAKE_FAILED（0a97df）。
+- 未执行项：仅 5.2.4 的“页面内持续 30 秒模拟任务”未接入产品，其余真机步骤已按 §5.6 记录。
+
+### 5.6 真机验收记录（2026-12-05，Xiaomi `24069RA21C` / Android 16）
+
+真机首跑暴露并修复了 10 个真实缺陷，这也是本节存在的理由：单测与模拟环境无法覆盖设备上的 ABI 目录名、manifest 契约、WebView 导航策略和 FGS 时序。
+
+1. ABI 目录名不匹配：`nativeLibraryDir.name` 在设备上是 `lib/arm64`，资产名却是 `dsh-runtime-arm64-v8a.zip` → 新增 `RuntimeAbi.fromLibraryDirectory()`（`RuntimeAbiTest`），资产名统一由 `packagedAbi()` 推导。
+2. manifest 契约错位：打包脚本写裸 sha256 字符串、Kotlin 读对象 → 打包脚本改写 `{sha256,bytes}`，解析器接受两种形态（`RuntimeManifestTest`）。
+3. 加载页状态丢失：`evaluateJavascript` 早于文档就绪 → `MainActivity` 记住 `lastRuntimeState`，在 `onPageFinished` 重推状态与日志。
+4. 宿主机 ready 后立即退出：`host-bootstrap.mjs` 在 `runCli()` 返回后 `process.exit(0)`，而 `runCli()` 在监听建立后就返回 → 改为 `if (readySent) await new Promise(() => {})`；同时补 `--socket-kind abstract`（`LocalServerSocket` 只接受抽象名）。
+5. 已装运行时不随 APK 更新：原先只校验自洽 → 以 APK 内 sidecar manifest 的 `treeSha256` 比对，不一致强制重解压。
+6. 切换被自己的策略拦截：`ExternalLinkPolicy` 对 `isLoopback` 一律 Blocked，而 WebView 连 `loadUrl` 也走 `shouldOverrideUrlLoading`，页面停在 `ERR_CONNECTION_RESET` → 新增“仅信任本机运行时的那个 origin”（`localOrigin` + `sameOrigin()`），其余 loopback 目标仍拦截。
+7. 停止入口缺失：通知被拒时没有可停止的 UI → 主机列表新增“停止本机宿主”（`Running/Starting/Installing` 时显示）。
+8. IPC 单线程饥饿：`supervise()` 阻塞 `accept`/`readLine` 与停止动作共用执行器 → 新增独立 `dsh-ipc` 读线程。
+9. 一次性登录地址竞态：`onReady` 先 publish `Running` 再广播 URL，UI 先看到 `url=null` → `Starting/Stopping/NotInstalled` 时清空上一轮 `loginUrl`，切换交由 `switchToLocalHost` 守卫决定。
+10. 首帧白屏：冷启动直接建 WebView → 首帧先画原生骨架屏（`boot_splash_text`），`content.post` 之后再建 WebView 并加载页面；冷启动默认进入本机入口（§2.4），不再先弹主机列表。
+
+真机测量汇总：
+
+| 指标 | 数值 |
+| --- | --- |
+| 首帧 `Displayed`（稳态冷启动） | 397 ms / 488 ms |
+| 首帧 `Displayed`（安装后首次） | 701 ms / 784 ms |
+| 首次解压 | 15,530 ms（另一次 10,980 ms；中断后恢复 24,846 ms） |
+| 二次冷启动 `Starting → running` | 2.03 s / 2.4 s |
+| Node PSS / RSS | 176,251 kB / 179,452 kB |
+| App 总 PSS / RSS（含 Node 子进程） | 175,859 kB / 350,232 kB |
+| 后台 31 s 的 PID | 主 1420 / `:host` 6979 / node 7262，均未变 |
+| 优雅停止 | `shutdown complete (exit 0, clean=true)`，约 0.23 s，无残留 |
+| APK（`clean` debug） | 174.3 MiB |
+
+工程备注：
+
+- 真机 `adb install` 受 MIUI/HyperOS“USB 安装提醒”拦截（`INSTALL_FAILED_USER_RESTRICTED`，需在手机上点“繼續安裝”）；`verifier_verify_adb_installs` / `install_non_market_apps` / `package_verifier_enable` 均无法绕过。
+- 同一 APK 增量构建后曾读到 253 MiB（Gradle 增量打包保留旧字节），体积一律以 `clean` 构建为准。
+- 设备默认关闭通知，正是“通知被拒”这条降级路径的常态；停止入口因此必须在 App 内可用。

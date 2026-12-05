@@ -44,13 +44,13 @@ internal class BootLoadingPage(private val context: Context) {
     }
 
     /** A stable, non-navigable origin so the page counts as a secure context without file access. */
-    private val baseUrl: String = "https://boot.dshinstant.invalid/"
+    private val baseUrl: String? = null
 
     /** Read the page from assets; the file is a single self-contained document. */
     fun load(): String = context.assets.open(ASSET).use { stream -> stream.readBytes().toString(Charsets.UTF_8) }
 
     /** Stable base URL used for `loadDataWithBaseURL`. */
-    fun baseUrl(): String = baseUrl
+    fun baseUrl(): String? = baseUrl
 
     /** Install the bridge before the document runs; call before loading the page. */
     fun attach(webView: WebView, bridge: Bridge) {

@@ -647,7 +647,9 @@ function packArchive(stage, options) {
   const keyFiles = {}
   for (const name of KEY_FILES) {
     if (!hashes.has(name)) fail(`key file ${name} is missing from the staged tree`)
-    keyFiles[name] = hashes.get(name)
+    // Objects, not bare digests: the installer compares the extracted byte count as
+    // well as the checksum, and a bare digest would silently skip that half.
+    keyFiles[name] = { sha256: hashes.get(name), bytes: bytes.get(name) }
   }
 
   const counts = { files: stagedFiles.length, bytes: [...bytes.values()].reduce((total, value) => total + value, 0) }
@@ -777,8 +779,9 @@ function verifyArchive(artifactPath, options) {
       problems.push(`key file ${name} is missing from the archive`)
       continue
     }
+    const recorded = typeof expected === 'string' ? expected : expected.sha256
     const actual = createHash('sha256').update(entry.data).digest('hex')
-    if (actual !== expected) problems.push(`key file ${name} does not match its recorded checksum`)
+    if (actual !== recorded) problems.push(`key file ${name} does not match its recorded checksum`)
   }
   for (const name of KEY_FILES) {
     if (manifest.files?.[name] === undefined) problems.push(`key file ${name} is not covered by the manifest`)

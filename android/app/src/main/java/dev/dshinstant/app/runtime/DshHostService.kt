@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import android.util.Log
 import android.widget.Toast
 import dev.dshinstant.app.R
 import dev.dshinstant.app.shell.MainActivity
@@ -70,6 +71,11 @@ class DshHostService : Service() {
     /** Watchdog for a handshake that never completes. */
     private val watchdog: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "dsh-runtime-watchdog").apply { isDaemon = true }
+    }
+
+    /** Reads the host's frames; kept separate so a blocked `readLine` cannot stall [work]. */
+    private val reader: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dsh-ipc").apply { isDaemon = true }
     }
 
     /** Guards [subscribers] and [currentState] mutations. */
@@ -134,6 +140,7 @@ class DshHostService : Service() {
         super.onCreate()
         paths = RuntimePaths(filesDir)
         logs = LogRedactor()
+        logs.mirror = { line -> Log.i(TAG, line) }
         installer = RuntimeInstaller(
             paths = paths,
             expectedAbi = packagedAbi(),
@@ -147,6 +154,7 @@ class DshHostService : Service() {
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        logs.append("[service] action ${intent?.action ?: "none"}")
         when (intent?.action) {
             RuntimeContract.ACTION_STOP -> {
                 requestStop()
@@ -175,6 +183,7 @@ class DshHostService : Service() {
         nodeProcess = null
         watchdogTask?.cancel(false)
         watchdog.shutdownNow()
+        reader.shutdownNow()
         work.shutdownNow()
         super.onDestroy()
     }
@@ -301,15 +310,19 @@ class DshHostService : Service() {
         nodeProcess = launched
         logs.append("[host] launched")
         scheduleWatchdog(launched)
-        try {
-            supervise(server, launched)
-        } finally {
-            watchdogTask?.cancel(false)
-            recycle(server, launched)
+        // The reader blocks on accept()/readLine(); it must not occupy the lifecycle worker, or a
+        // stop request would queue behind it forever.
+        reader.execute {
+            try {
+                supervise(server, launched)
+            } finally {
+                watchdogTask?.cancel(false)
+                recycle(server, launched)
+            }
         }
     }
 
-    /** Read protocol frames until the host closes the socket. Runs on [work]. */
+    /** Read protocol frames until the host closes the socket. Runs on [reader]. */
     private fun supervise(server: LocalServerSocket, launched: Process) {
         val client = try {
             server.accept()
@@ -372,6 +385,7 @@ class DshHostService : Service() {
 
                 is HostFrame.ShutdownComplete -> {
                     logs.append("[ipc] shutdown complete (exit ${frame.exitCode}, clean=${frame.clean})")
+                    logs.append("[host] exited with code ${frame.exitCode}")
                     shutdownLatch?.countDown()
                     return
                 }
@@ -380,6 +394,7 @@ class DshHostService : Service() {
             }
         }
         shutdownLatch?.countDown()
+        exitCodeOf(launched)?.let { logs.append("[host] exited with code $it") }
         if (stopping) return
         if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
             val exit = exitCodeOf(launched)
@@ -402,7 +417,10 @@ class DshHostService : Service() {
         val url = awaitLoginUrl()
         loginUrl = url
         publish(RuntimeState.Running(frame.host, frame.port, pid.toLong()))
-        url?.let { broadcastLoginUrl(it) }
+        url?.let {
+            broadcastLoginUrl(it)
+            logs.append("[ipc] login url handed to the shell (${it.length} chars)")
+        }
         logs.append("[ipc] ready on ${frame.host}:${frame.port} (pid $pid)")
     }
 
@@ -435,6 +453,7 @@ class DshHostService : Service() {
     /** Stop the host: `shutdown` frame, wait for the answer, then escalate to signals. Runs on [work]. */
     private fun requestStop() {
         work.execute {
+            logs.append("[service] stopping the host gracefully")
             stopping = true
             if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
                 publish(RuntimeState.Stopping)
@@ -581,6 +600,18 @@ class DshHostService : Service() {
             .setOngoing(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(R.string.notification_action_stop),
+                    PendingIntent.getService(
+                        this,
+                        1,
+                        Intent(this, DshHostService::class.java).setAction(RuntimeContract.ACTION_STOP),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                ).build(),
+            )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
@@ -620,11 +651,13 @@ class DshHostService : Service() {
     /** ABI directory the APK ships, which is exactly what the packer built. */
     private fun packagedAbi(): String {
         val libraryDir = File(applicationInfo.nativeLibraryDir)
-        return if (File(libraryDir, "libdsh_node.so").exists()) {
-            libraryDir.name
-        } else {
-            Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        if (File(libraryDir, "libdsh_node.so").exists()) {
+            // Prefer the directory the platform actually unpacked so the archive always
+            // matches the Node binary next to it; it spells the ABI as `arm64`, while the
+            // packaged archive is named after the full ABI (`arm64-v8a`).
+            RuntimeAbi.fromLibraryDirectory(libraryDir.name)?.let { return it }
         }
+        return Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
     }
 
     /** Short, secret-free description of a state for the log ring. */
@@ -668,6 +701,9 @@ class DshHostService : Service() {
     }
 
     private companion object {
+        /** Logcat tag for the mirrored ring; `adb logcat -s DshHost` follows a device start. */
+        const val TAG = "DshHost"
+
         /** Time the host gets to answer `ready`; the bootstrap's own deadline is 240 s. */
         const val READY_TIMEOUT_MS = 260_000L
 

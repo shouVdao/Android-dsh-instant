@@ -228,8 +228,11 @@ async function boot() {
   try {
     const { runCli } = await import('@deepseek-ai/dsh/lib/bin.js')
     await runCli()
-    // `runCli` resolves once the profile is serving; a later return means the
-    // runtime decided to stop on its own.
+    // `runCli` resolves as soon as the profile is serving; the listening socket keeps
+    // the event loop alive, so the only correct move is to stay out of the way until the
+    // shell asks for shutdown. Exiting here tore the server down ~100 ms after it became
+    // reachable (device: WebView got `net::ERR_CONNECTION_RESET`).
+    if (readySent) await new Promise(() => {})
     if (!shuttingDown) {
       send({ type: 'fatal', code: 'BOOT_FAILED', message: 'the host exited during startup', exitCode: 0 })
       process.exit(0)

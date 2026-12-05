@@ -81,11 +81,26 @@ internal object RuntimeManifest {
         val filesJson = root.optJSONObject("files") ?: throw IllegalArgumentException("manifest has no files map")
         val files = LinkedHashMap<String, FileRecord>()
         for (name in filesJson.keys()) {
-            val record = filesJson.optJSONObject(name) ?: throw IllegalArgumentException("manifest file $name is not an object")
-            val digest = record.requiredText("sha256")
+            // The builder writes `{sha256, bytes}` records; a bare digest is accepted too so
+            // an older manifest (or a hand-edited one) still parses, with the size unknown.
+            val value = filesJson.opt(name)
+            val digest: String
+            val bytes: Long
+            when (value) {
+                is JSONObject -> {
+                    digest = value.requiredText("sha256")
+                    bytes = value.optLong("bytes", -1L)
+                }
+
+                is String -> {
+                    digest = value
+                    bytes = -1L
+                }
+
+                else -> throw IllegalArgumentException("manifest file $name is not a digest or a record")
+            }
             require(SHA256_PATTERN.matches(digest)) { "manifest digest for $name is not a hex digest" }
-            val bytes = record.optLong("bytes", -1L)
-            require(bytes >= 0L) { "manifest size for $name is negative" }
+            require(bytes >= -1L) { "manifest size for $name is negative" }
             files[name] = FileRecord(digest, bytes)
         }
         require(files.isNotEmpty()) { "manifest files map is empty" }

@@ -144,11 +144,13 @@ internal class DshProcess(
         return exited
     }
 
-    /** Wait for the process to exit, logging its exit code so the ring explains a dead host. */
+    /**
+     * Wait for the process to exit. The exit itself is logged once by the service's
+     * monitor loop, so a stop that waits here and a loop that notices the same exit
+     * do not print it twice.
+     */
     fun awaitExit(process: Process, millis: Long): Boolean = try {
-        val exited = process.waitFor(millis, TimeUnit.MILLISECONDS)
-        if (exited) logs.append("[host] exited with code ${process.exitValue()}")
-        exited
+        process.waitFor(millis, TimeUnit.MILLISECONDS)
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
         !process.isAlive()

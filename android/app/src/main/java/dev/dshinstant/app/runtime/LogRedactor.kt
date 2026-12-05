@@ -34,6 +34,15 @@ internal class LogRedactor(
     /** Sequence number of the next line; never reused, never reset by [clear]. */
     private var nextSeq = 1L
 
+    /**
+     * Optional tee that receives every retained line after redaction.
+     *
+     * The shell points this at logcat so a device start can be watched from `adb` without
+     * a debugger attached; unit tests leave it null and this class stays plain JVM.
+     */
+    @Volatile
+    var mirror: ((String) -> Unit)? = null
+
     /** Append one already-complete line, returning the retained (redacted, truncated) record. */
     @Synchronized
     fun append(line: String): Entry {
@@ -41,6 +50,8 @@ internal class LogRedactor(
         nextSeq += 1L
         lines.addLast(entry)
         while (lines.size > capacity) lines.removeFirst()
+        val tee = mirror
+        if (tee != null) runCatching { tee(entry.line) }
         return entry
     }
 

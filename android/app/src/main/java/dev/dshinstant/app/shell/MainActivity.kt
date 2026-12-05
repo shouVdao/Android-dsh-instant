@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Message
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -42,6 +43,7 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import dev.dshinstant.app.R
@@ -68,6 +70,9 @@ class MainActivity : Activity() {
 
     private var web: WebView? = null
     private var currentOrigin: String? = null
+
+    /** The one loopback origin the shell may display: the bundled runtime it started. */
+    private var localOrigin: String? = null
     private var pageFailed = false
     private var deviceOnline = true
     private var reloadWhenOnline = false
@@ -86,6 +91,16 @@ class MainActivity : Activity() {
 
     /** Whether the WebView currently shows [bootPage] instead of a product origin. */
     private var bootPageVisible = false
+
+    /** Native first-frame placeholder, removed as soon as the WebView exists (task 04 §5.2). */
+    private var startupSplash: View? = null
+
+    /**
+     * Last state the host service reported. The page is reloaded (renderer loss, retry)
+     * more often than the service changes state, so the page is re-fed this value when
+     * its document finishes loading instead of waiting for the next broadcast.
+     */
+    private var lastRuntimeState: RuntimeState = RuntimeState.NotInstalled
 
     /** Actions the loading page can trigger through its JavaScript bridge. */
     private val bootBridge = object : BootLoadingPage.Bridge {
@@ -121,32 +136,46 @@ class MainActivity : Activity() {
         setContentView(root)
         applyEdgeToEdge(root)
 
-        ensureWebView()
         observeConnectivity()
 
         runtime = RuntimeClient(this)
         runtime.onState = { state -> onRuntimeState(state) }
-        runtime.onLoginUrl = { url -> if (bootPageVisible) switchToLocalHost(url) }
+        runtime.onLoginUrl = { url ->
+            Log.i("DshShell", "login url received; bootPage=$bootPageVisible")
+            // The switch guard decides: it follows a stale local page, ignores a remote host.
+            switchToLocalHost(url)
+        }
         runtime.onLogs = { lines ->
             val view = web
             if (view != null && bootPageVisible) bootPage.pushLogs(view, lines)
         }
-        // Binding only reads the current state; the runtime starts when the user asks for it.
+        // Binding only reads the current state; the start on a cold launch happens below.
         runtime.connect()
 
-        if (savedInstanceState == null) {
+        // Task 04 §5.2: the first frame is a native skeleton, so the window is never blank,
+        // and the WebView (the expensive part of a cold start) is created right after it.
+        showStartupSplash()
+        content.post { openInitialEntry(savedInstanceState) }
+    }
+
+    /** Open whatever the shell was showing: the restored page or the default entry. */
+    private fun openInitialEntry(state: Bundle?) {
+        if (isFinishing || isDestroyed) return
+        if (state == null) {
             val selected = hosts.selected()
             if (selected == null) {
-                bar.render(null, true)
-                showHostList()
+                // Task 04 §2.4: the built-in runtime is the default entry, so a cold start
+                // shows its loading page right away and starts Node next to it instead of
+                // stopping at the host list. The list stays one tap away in the top bar.
+                openLocalHost()
             } else {
                 openSelected()
             }
         } else {
-            currentOrigin = savedInstanceState.getString(STATE_ORIGIN)
+            currentOrigin = state.getString(STATE_ORIGIN)
             currentOrigin?.let { origin ->
-                bar.render(hosts.selected()?.name, true)
-                web?.loadUrl(origin)
+                bar.render(hostBarName(), true)
+                ensureWebView().loadUrl(origin)
             }
         }
     }
@@ -173,9 +202,45 @@ class MainActivity : Activity() {
 
     // ── WebView lifecycle ────────────────────────────────────────────────────────────
 
+    /**
+     * Paint something meaningful in the very first frame.
+     *
+     * Creating a WebView costs a few hundred milliseconds on a cold start, so the window
+     * would otherwise show an empty surface until the asset loading page is ready. This
+     * native placeholder is replaced by the WebView in [ensureWebView] (task 04 §5.2).
+     */
+    private fun showStartupSplash() {
+        val spinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        }
+        val label = TextView(this).apply {
+            text = getString(R.string.boot_splash_text)
+            textSize = 15f
+            setTextColor(Color.parseColor("#5A5F66"))
+            setPadding(0, dp(14), 0, 0)
+        }
+        val splash = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
+            addView(spinner)
+            addView(label)
+        }
+        startupSplash = splash
+        content.addView(
+            splash,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun ensureWebView(): WebView {
         web?.let { return it }
+        startupSplash?.let { splash ->
+            content.removeView(splash)
+            startupSplash = null
+        }
         val view = WebView(this)
         view.settings.apply {
             javaScriptEnabled = true
@@ -224,6 +289,7 @@ class MainActivity : Activity() {
             return
         }
         hosts.select(selected.id)
+        localOrigin = null
         navigate(origin)
     }
 
@@ -233,7 +299,9 @@ class MainActivity : Activity() {
         pageFailed = false
         reloadWhenOnline = false
         bar.render(hosts.selected()?.name, deviceOnline && !pageFailed)
+        Log.i("DshShell", "navigate: loading ${url.substringBefore('?')} (sameView=${view === web} attached=${view.isAttachedToWindow})")
         view.loadUrl(url)
+        view.postDelayed({ Log.i("DshShell", "navigate: url after 1.5s = ${view.url?.substringBefore('?')}") }, 1500)
     }
 
     // ── Local runtime (task 04) ─────────────────────────────────────────────────────
@@ -247,6 +315,14 @@ class MainActivity : Activity() {
      */
     private fun openLocalHost() {
         hostListDialog?.dismiss()
+        val running = localOrigin
+        if (running != null && lastRuntimeState is RuntimeState.Running) {
+            // The host survived while the user looked at another entry; its login cookie is
+            // still in the WebView profile, so the origin is reachable without a new token.
+            bootPageVisible = false
+            navigate("$running/")
+            return
+        }
         showBootPage()
         if (!runtime.isBound) runtime.connect()
         requestNotificationPermission()
@@ -282,8 +358,13 @@ class MainActivity : Activity() {
 
     /** Leave the loading page for the real local origin; the bridge goes away with it. */
     private fun switchToLocalHost(url: String) {
-        if (!bootPageVisible) return
+        Log.i("DshShell", "switching to the local host")
+        val origin = url.substringBefore('?')
+        val showingLocal = currentOrigin == null || currentOrigin!!.startsWith(LOOPBACK_PREFIX)
+        if (!bootPageVisible && !showingLocal) return
+        if (!bootPageVisible && origin == currentOrigin && !pageFailed) return
         bootPageVisible = false
+        localOrigin = origin
         val view = ensureWebView()
         bootPage.detach(view)
         navigate(url)
@@ -291,15 +372,22 @@ class MainActivity : Activity() {
 
     /** Push runtime state to the loading page and switch to the product once it is reachable. */
     private fun onRuntimeState(state: RuntimeState) {
+        lastRuntimeState = state
         val view = web
         if (view != null && bootPageVisible) bootPage.pushState(view, state)
         when (state) {
             is RuntimeState.Running -> {
+                localOrigin = "http://${state.host}:${state.port}"
+                Log.i("DshShell", "state running; url known=${runtime.loginUrl != null}")
                 val url = runtime.loginUrl
                 if (url != null) {
                     switchToLocalHost(url)
                 } else if (view != null && bootPageVisible) {
                     bootPage.pushHint(view, getString(R.string.boot_login_ready_missing))
+                } else if (pageFailed && currentOrigin?.startsWith("http://127.0.0.1:") == true) {
+                    // The host came back on another port without a fresh token; the old session
+                    // cookie is still in the profile, so a plain reload of the live origin may work.
+                    switchToLocalHost("${localOrigin}/")
                 }
             }
 
@@ -336,7 +424,7 @@ class MainActivity : Activity() {
 
     private val shellClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            return when (val decision = ExternalLinkPolicy.decide(request.url.toString(), currentOrigin)) {
+            return when (val decision = ExternalLinkPolicy.decide(request.url.toString(), currentOrigin, localOrigin)) {
                 is ExternalLinkPolicy.Decision.InWebView -> false
                 is ExternalLinkPolicy.Decision.Externally -> {
                     openExternally(decision.url)
@@ -350,16 +438,25 @@ class MainActivity : Activity() {
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            Log.i("DshShell", "page started: ${url?.substringBefore('?')}")
             pageFailed = false
             bar.render(hostBarName(), deviceOnline)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
             if (!pageFailed) bar.render(hostBarName(), deviceOnline)
+            if (bootPageVisible) {
+                // The page may have finished loading after the service already published a
+                // state (a failure during the first extraction is normal), and evaluateJavascript
+                // before the document is ready is dropped silently.
+                bootPage.pushState(view, lastRuntimeState)
+                runtime.requestLogs()
+            }
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (!request.isForMainFrame) return
+            Log.i("DshShell", "page error ${error.errorCode} (${error.description}) ${request.url.toString().substringBefore('?')}")
             // The loading page is in-memory data and never returns a main-frame network error.
             if (bootPageVisible) return
             pageFailed = true
@@ -588,15 +685,32 @@ class MainActivity : Activity() {
         if (stored.isEmpty()) {
             labels += getString(R.string.host_list_empty)
         }
+        // 通知被拒时（本机默认如此）通知栏里就没有停止入口，所以宿主活着时列表里也要能停。
+        val hostAlive = lastRuntimeState.let {
+            it is RuntimeState.Running || it is RuntimeState.Starting || it is RuntimeState.Installing
+        }
+        val stopRow = if (hostAlive) {
+            labels += getString(R.string.host_list_local_stop)
+            labels.lastIndex
+        } else {
+            -1
+        }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.host_list_title)
             .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)) { _, which ->
-                if (which == 0) {
-                    openLocalHost()
-                } else {
-                    val host = stored.getOrNull(which - 1) ?: return@setAdapter
-                    selectHost(host)
+                when {
+                    which == stopRow -> {
+                        hostListDialog?.dismiss()
+                        android.util.Log.i("DshShell", "host list: stop requested")
+                        runtime.stop()
+                    }
+
+                    which == 0 -> openLocalHost()
+                    else -> {
+                        val host = stored.getOrNull(which - 1) ?: return@setAdapter
+                        selectHost(host)
+                    }
                 }
             }
             .setPositiveButton(R.string.host_list_add) { _, _ -> showAddHostDialog() }
@@ -862,9 +976,13 @@ class MainActivity : Activity() {
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
-    /** Name the host bar shows: the loading page borrows the local-engine label. */
+    /** Name the host bar shows: the loading page and the local runtime both borrow the local-engine label. */
     private fun hostBarName(): String? =
-        if (bootPageVisible) getString(R.string.host_list_local) else hosts.selected()?.name
+        if (bootPageVisible || currentOrigin?.startsWith(LOOPBACK_PREFIX) == true) {
+            getString(R.string.host_list_local)
+        } else {
+            hosts.selected()?.name
+        }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -873,6 +991,7 @@ class MainActivity : Activity() {
         const val REQUEST_MEDIA = 42
         const val REQUEST_NOTIFICATIONS = 43
         const val RENDERER_RESTART_DELAY_MS = 200L
+        const val LOOPBACK_PREFIX = "http://127.0.0.1:"
         const val PREFS = "shell"
         const val KEY_SELECTED_HOST = "selectedHostId"
         const val STATE_ORIGIN = "origin"

@@ -7,8 +7,11 @@ import org.junit.Test
 class ExternalLinkPolicyTest {
     private val origin = "http://10.33.62.36:3080"
 
-    private fun decide(url: String, currentOrigin: String? = origin): ExternalLinkPolicy.Decision =
-        ExternalLinkPolicy.decide(url, currentOrigin)
+    private fun decide(
+        url: String,
+        currentOrigin: String? = origin,
+        localOrigin: String? = null,
+    ): ExternalLinkPolicy.Decision = ExternalLinkPolicy.decide(url, currentOrigin, localOrigin)
 
     @Test
     fun navigationInsideTheOriginStaysInTheWebView() {
@@ -62,5 +65,39 @@ class ExternalLinkPolicyTest {
         assertTrue(decide("https://example.com", currentOrigin = null) is ExternalLinkPolicy.Decision.Blocked)
         assertTrue(decide("http://10.33.62.36:3080/", currentOrigin = null) is ExternalLinkPolicy.Decision.Blocked)
         assertEquals(ExternalLinkPolicy.Decision.InWebView, decide("/session/1", currentOrigin = null))
+    }
+
+    @Test
+    fun theLocalRuntimeOriginIsTheOnlyLoopbackAddressThatStaysInside() {
+        val local = "http://127.0.0.1:41991"
+        // While the loading page is up, the switch to the local runtime is allowed.
+        assertEquals(
+            ExternalLinkPolicy.Decision.InWebView,
+            decide("$local/?token=abc", currentOrigin = null, localOrigin = local),
+        )
+        // Once the local page is displayed, its own links stay inside.
+        assertEquals(
+            ExternalLinkPolicy.Decision.InWebView,
+            decide("$local/session/1", currentOrigin = local, localOrigin = local),
+        )
+        // Every other loopback address is still refused, even with a trusted local origin.
+        listOf("http://127.0.0.1:3080/", "http://localhost:41991/", "http://[::1]:41991/", "http://127.0.0.2:41991/")
+            .forEach { url ->
+                val decision = decide(url, currentOrigin = local, localOrigin = local)
+                assertTrue("$url must be blocked, got $decision", decision is ExternalLinkPolicy.Decision.Blocked)
+            }
+    }
+
+    @Test
+    fun aRemoteHostPageCannotReachTheLocalRuntime() {
+        val local = "http://127.0.0.1:41991"
+        val decision = decide("$local/", currentOrigin = origin, localOrigin = local)
+        assertTrue("a remote page must not probe loopback, got $decision", decision is ExternalLinkPolicy.Decision.Blocked)
+    }
+
+    @Test
+    fun withoutATrustedLocalOriginLoopbackStaysBlocked() {
+        val decision = decide("http://127.0.0.1:41991/", currentOrigin = "http://127.0.0.1:41991", localOrigin = null)
+        assertTrue("loopback must stay blocked, got $decision", decision is ExternalLinkPolicy.Decision.Blocked)
     }
 }

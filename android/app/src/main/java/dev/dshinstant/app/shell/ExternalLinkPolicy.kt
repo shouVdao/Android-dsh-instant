@@ -9,6 +9,11 @@ import java.net.URI
  * destination is handed to the system browser so one host's page can never drive
  * another host's session. `file:`, `javascript:`, `content:`, `data:`, `intent:` and
  * `blob:` are refused outright (acceptance case 5.3.2).
+ *
+ * Loopback destinations are refused as well — the phone is not a user-chosen host —
+ * except for the local runtime the shell itself started: [localOrigin] names that one
+ * origin, and it is only accepted while the shell is displaying it (the loading page or
+ * the local host's own page), so a remote host's page still cannot probe the device.
  */
 object ExternalLinkPolicy {
     sealed interface Decision {
@@ -25,7 +30,7 @@ object ExternalLinkPolicy {
     private const val WEB_SCHEME_HTTP = "http"
     private const val WEB_SCHEME_HTTPS = "https"
 
-    fun decide(url: String, currentOrigin: String?): Decision {
+    fun decide(url: String, currentOrigin: String?, localOrigin: String? = null): Decision {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return Decision.Blocked("empty URL")
         if (trimmed.equals("about:blank", ignoreCase = true)) return Decision.InWebView
@@ -52,15 +57,27 @@ object ExternalLinkPolicy {
         }
 
         val current = currentOrigin?.let { runCatching { URI(it) }.getOrNull() }
-            ?: return Decision.Blocked("no host origin is configured")
         // `127.0.0.1` on the phone is the phone itself, never a user-chosen host; a page must
-        // not be able to probe the device's own services (acceptance case 5.3.2).
-        if (isLoopback(uri.host)) return Decision.Blocked("loopback addresses are not navigable")
-        val sameOrigin = scheme == current.scheme?.lowercase() &&
-            uri.host?.lowercase() == current.host?.lowercase() &&
-            effectivePort(uri) == effectivePort(current)
-        return if (sameOrigin) Decision.InWebView else Decision.Externally(trimmed)
+        // not be able to probe the device's own services (acceptance case 5.3.2) — with exactly
+        // one exception: the bundled runtime this shell started (task 04 §2.4), and only while
+        // the shell is displaying it (the loading page or the local host's own page).
+        if (isLoopback(uri.host)) {
+            val local = localOrigin?.let { runCatching { URI(it) }.getOrNull() }
+            val viewingLocal = current == null || (local != null && sameOrigin(current, local))
+            return if (local != null && viewingLocal && sameOrigin(uri, local)) {
+                Decision.InWebView
+            } else {
+                Decision.Blocked("loopback addresses are not navigable")
+            }
+        }
+        if (current == null) return Decision.Blocked("no host origin is configured")
+        return if (sameOrigin(uri, current)) Decision.InWebView else Decision.Externally(trimmed)
     }
+
+    private fun sameOrigin(left: URI, right: URI): Boolean =
+        left.scheme?.lowercase() == right.scheme?.lowercase() &&
+            left.host?.lowercase() == right.host?.lowercase() &&
+            effectivePort(left) == effectivePort(right)
 
     private fun isLoopback(host: String?): Boolean {
         val value = host?.lowercase()?.trim('[', ']') ?: return false

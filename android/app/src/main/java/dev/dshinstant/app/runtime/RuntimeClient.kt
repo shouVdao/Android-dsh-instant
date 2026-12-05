@@ -158,6 +158,10 @@ class RuntimeClient(context: Context) {
 
     /** Publish a state to the flow and the listener, always on the main thread. */
     private fun publishState(state: RuntimeState) {
+        // A one-shot login URL belongs to exactly one host boot; a fresh boot must not reuse it.
+        if (state is RuntimeState.Starting || state is RuntimeState.Stopping || state is RuntimeState.NotInstalled) {
+            loginUrl = null
+        }
         _state.value = state
         onState?.invoke(state)
     }
@@ -193,7 +197,12 @@ class RuntimeClient(context: Context) {
         val intent = Intent(appContext, DshHostService::class.java).setAction(action)
         try {
             appContext.startForegroundService(intent)
+            android.util.Log.i("DshShell", "dispatch $action accepted")
         } catch (exception: RuntimeException) {
+            android.util.Log.i(
+                "DshShell",
+                "dispatch $action failed: ${exception.javaClass.simpleName}: ${exception.message}",
+            )
             publishState(RuntimeState.Failed(FailureCode.SERVICE_UNAVAILABLE, exception.message ?: "cannot start the host service"))
         }
     }

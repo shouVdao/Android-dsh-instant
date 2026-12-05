@@ -12,6 +12,7 @@
     <string name="host_list_local">本机引擎</string>
     <string name="host_list_local_unavailable">本机运行时未就绪</string>
     <string name="host_list_local_ready">内置运行时</string>
+    <string name="host_list_local_stop">停止本机宿主</string>
     <string name="host_list_add">添加直连主机…</string>
     <string name="host_list_current">当前</string>
     <string name="host_list_empty">还没有主机。添加电脑端 dsh web 的地址开始。
@@ -56,10 +57,12 @@
     <string name="notification_channel_name">本机宿主</string>
     <string name="notification_channel_description">显示本地 DSH 宿主的运行状态；结束后自动消失。</string>
     <string name="notification_title">DSH Instant</string>
+    <string name="notification_action_stop">停止</string>
     <string name="notification_text_idle">本机宿主已停止</string>
     <string name="notification_text_starting">本机宿主正在启动</string>
     <string name="notification_text_running">本机宿主运行在 %1$s:%2$d</string>
     <string name="notification_text_failed">本机宿主启动失败</string>
     <string name="notification_permission_hint">通知权限未开启：本地宿主仍会运行，但状态栏不会显示通知。</string>
     <string name="boot_login_ready_missing">宿主已就绪，但没有拿到一次性登录地址，请重试。</string>
+    <string name="boot_splash_text">正在准备本地运行时…</string>
 </resources>

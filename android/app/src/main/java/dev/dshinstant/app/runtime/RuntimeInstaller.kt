@@ -70,11 +70,14 @@ internal class RuntimeInstaller(
 
         val existing = readCurrent()
         if (existing != null) {
-            progress?.report(InstallPhase.VERIFYING_MANIFEST, 1f)
-            return Outcome(existing, extracted = false, elapsedMillis = clock() - started)
+            val packaged = readPackagedManifest()
+            if (packaged == null || packaged.treeSha256 == existing.treeSha256) {
+                progress?.report(InstallPhase.VERIFYING_MANIFEST, 1f)
+                return Outcome(existing, extracted = false, elapsedMillis = clock() - started)
+            }
         }
 
-        val assetName = "runtime/dsh-runtime-$expectedAbi.zip"
+        val assetName = assetNameForExpectedAbi
         val staging = paths.staging
         deleteTree(staging)
         progress?.report(InstallPhase.EXTRACTING, 0f)
@@ -198,7 +201,9 @@ internal class RuntimeInstaller(
         for ((name, record) in manifest.files) {
             val actual = extraction.files[name]
                 ?: throw InstallException(FailureCode.ARCHIVE_INVALID, "$assetName is missing $name")
-            if (actual.bytes != record.bytes || !actual.sha256.equals(record.sha256, ignoreCase = true)) {
+            if ((record.bytes >= 0L && actual.bytes != record.bytes) ||
+                !actual.sha256.equals(record.sha256, ignoreCase = true)
+            ) {
                 deleteTree(staging)
                 throw InstallException(FailureCode.ARCHIVE_INVALID, "$assetName has a corrupt $name")
             }
@@ -300,6 +305,41 @@ internal class RuntimeInstaller(
             null
         }
     }
+
+    /**
+     * The manifest of the archive currently shipped in the APK.
+     *
+     * Read from the small sidecar the packer writes next to the archive
+     * (`dsh-runtime-<abi>.zip.manifest.json`) so the identity of the packaged runtime is
+     * known without streaming the whole 80 MiB archive. This is what makes an app update
+     * actually replace the runtime: a tree that is merely self-consistent — its marker
+     * matches the manifest inside the same tree — would otherwise look installed forever,
+     * and a fixed `android/host-bootstrap.mjs` would never reach the device.
+     *
+     * @returns the packaged manifest, or null when the sidecar is missing or unreadable.
+     */
+    fun readPackagedManifest(): RuntimeManifest.Manifest? {
+        val sidecar = "$assetNameForExpectedAbi.manifest.json"
+        return try {
+            openAsset(sidecar).use { stream ->
+                val document = JSONObject(stream.readBytes().toString(Charsets.UTF_8))
+                val manifest = document.optJSONObject("manifest") ?: return null
+                RuntimeManifest.parse(manifest.toString())
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: org.json.JSONException) {
+            null
+        }
+    }
+
+    /** `assets/` name of the archive for the ABI this app was built for. */
+    val assetNameForExpectedAbi: String
+        get() = "runtime/dsh-runtime-$expectedAbi.zip"
 
     /** Delete [file] recursively; a missing path is not an error. */
     private fun deleteTree(file: File) {

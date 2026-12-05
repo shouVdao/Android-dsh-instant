@@ -73,6 +73,28 @@ internal object RuntimeArchiveFixture {
         return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
     }
 
+    /** The `runtime-manifest.json` document carried by [archive]. */
+    fun manifestJson(archive: ByteArray): String {
+        ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.name == RuntimeManifest.FILE_NAME) {
+                    return zip.readBytes().toString(Charsets.UTF_8)
+                }
+                zip.closeEntry()
+            }
+        }
+        throw IllegalArgumentException("archive has no ${RuntimeManifest.FILE_NAME}")
+    }
+
+    /**
+     * The sidecar `pack-dsh.mjs` writes next to an archive and Gradle packs into
+     * `assets/runtime/`, as the shell reads it.
+     */
+    fun sidecar(archive: ByteArray): ByteArray =
+        """{"manifest":${manifestJson(archive)},"artifact":{"path":"dsh-runtime-$ABI.zip"}}"""
+            .toByteArray(Charsets.UTF_8)
+
     /**
      * Build one archive.
      * @param corrupt names whose bytes differ from what the manifest pinned, to test verification.
