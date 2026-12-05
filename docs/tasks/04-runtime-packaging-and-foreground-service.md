@@ -55,7 +55,7 @@
 
 ## 4. 产出物清单
 - `runtime-builder/pack-dsh.mjs`（运行时资产打包与校验脚本）
-- `android/app/src/main/kotlin/.../runtime/`（`RuntimeInstaller`、`DshProcess`、`DshHostService`、`LogRedactor`、`RuntimeState`）
+- `android/app/src/main/java/dev/dshinstant/app/runtime/`（`RuntimeInstaller`、`DshProcess`、`DshHostService`、`LogRedactor`、`RuntimeState`；本仓库 Kotlin 与 Java 同用 `java/` 源集）
 - `android/app/src/main/assets/boot-loading/`（离线本地加载页与错误恢复页）
 - Kotlin 单测（事务升级成功/中断恢复/校验失败回滚、日志精准脱敏、进程状态机）
 
@@ -94,5 +94,20 @@ cd android
 3. **拒绝通知权限降级**：在系统设置中关闭 App 通知权限后启动本机引擎，确认前台服务不崩溃且 UI 给出温和提示。
 
 ### 5.4 通过判定标准
-- [ ] 5.1～5.3 全部通过且附 `dumpsys meminfo` 与冷启动耗时实测数据。
-- [ ] 无残留后台进程、无白屏、升级不丢用户数据。
+- [x] 5.1 自动化测试与构建全部通过（2026-12-05，本机）：`pack-dsh.mjs --verify` 退出码 0 并输出资产体积报告（78.9 MiB / 29,823 文件）；87 个 JVM 单测全绿；`lintArm64Debug` 0 error / 12 warning；`assembleArm64Debug` 成功，APK 174.3 MiB，`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,718,508 B（未二次压缩），`lib/` 仅 `arm64-v8a`。
+- [ ] 5.2 真机功能与性能验收**未执行**。当前开发机没有物理 Android 14+ arm64 设备（`adb devices` 为空；唯一的 AVD `Medium_Phone_API_36.1` 是 x86_64，而运行时只有 arm64 Node 构建），因此 500ms 加载页、首次解压耗时、二次冷启动耗时、Node/App PSS、30 秒后台保活、`adb shell ps` 零残留等 S6/S7 数据一律未采集，**不得视为通过**。
+- [ ] 5.3.1 升级中断恢复：单测已覆盖（残缺 `staging` 清理、`current` 缺失时回滚 `previous`、校验失败不落地、`reset` 保留 `dsh-home`），真机"解压中途进程被杀"未执行。
+- [x] 5.3.2 日志脱敏双向校验：`LogRedactorTest` 覆盖双向断言——`Authorization: Bearer sk-test-1234567890`、`?token=abcdef12345678`、`Set-Cookie`、`x-api-key`、裸 `sk-` 均被替换为 `<redacted>`，且值短于 8 字符（`token=0`）不误伤；`127.0.0.1:41234 status=200 ok=1 err=0 2026-12-04T10:00:00Z` 原样保留。
+- [ ] 5.3.3 拒绝通知权限降级：代码路径已实现（`promoteToForeground()` 检测 `POST_NOTIFICATIONS`，缺失时写日志环并给一次性温和 Toast，前台服务继续运行且不崩溃；`MainActivity` 在首次启动本机引擎时请求一次权限），真机需关闭通知后复验。
+- [ ] 无残留后台进程、无白屏、升级不丢用户数据：单测覆盖"原子升级保留 `dsh-home`"与"停止后回收 socket/子进程"逻辑，真机未验。
+
+### 5.5 验收记录
+
+- 提交：`4a5a197` feat: package the dsh runtime and host it in a specialUse foreground service (task 04)
+- 环境：Windows 11、JDK 25 (Temurin)、Gradle 9.3.1、AGP 9.1.0、compileSdk 35 / minSdk 29、Node v26.9.0、pnpm 11.28.5；**无物理 Android 设备**。
+- 命令与关键输出：
+  - `node runtime-builder/pack-dsh.mjs --abi arm64-v8a --verify` → `verified runtime-builder\out\android-assets\runtime\dsh-runtime-arm64-v8a.zip` / `artifact 78.9 MiB (6e794732a76e4457…)` / `dsh 0.2.3-alpha.3 node 24.23.0 pnpm 11.28.5` / `entries 29823 files, 262.1 MiB uncompressed` / `budget 88.0 MiB (within budget)` / `checks passed`（exit 0）。
+  - `cd android; .\gradlew.bat :app:testArm64DebugUnitTest :app:lintArm64Debug :app:assembleArm64Debug` → BUILD SUCCESSFUL（87 tests / 0 failed；lint 0 error / 12 warning）。
+  - APK 组成：`app-arm64-debug.apk` 174.3 MiB；`assets/runtime/dsh-runtime-arm64-v8a.zip` 82,718,508 B（`noCompress` 生效，stored）+ 1,631 B sidecar manifest；`lib/` 仅 `arm64-v8a`。debug 源集仍包含任务 03 的 spike 资产（`spike/runtime/dsh-headless.tar.gz.bin` 63,766,311 B 等），release 构建不包含。
+- 实现说明：任务 04 阶段 Node→Kotlin 的一次性登录地址通过私有 `runtime-env/ipc/login.url`（0600，读取后删除）交接；任务 05 将用协议中的 `auth-credential` 帧与 Cookie 注入替换这条过渡通道。
+- 未执行项（不得视为通过）：5.2 全部真机步骤、5.3.1 真机中断、5.3.3 真机权限降级；唯一原因是缺少物理 arm64 Android 14+ 设备。
