@@ -2,6 +2,10 @@ packages:
   - 'packages/*'
   - 'examples/*'
 
-onlyBuiltDependencies:
-  - cpu-features
-  - ssh2
+# pnpm 11 removed onlyBuiltDependencies: dependency build scripts are blocked
+# unless allowBuilds approves them, and strictDepBuilds is on by default, so an
+# unapproved native addon turns `pnpm install --frozen-lockfile` into
+# ERR_PNPM_IGNORED_BUILDS. ssh2 pulls optional native speedups (cpu-features).
+allowBuilds:
+  cpu-features: true
+  ssh2: true
