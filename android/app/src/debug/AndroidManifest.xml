@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only Spike self-test entry (Task 03 S1/S2/S3). Never present in release builds. -->
+        <activity
+            android:name=".spike.SpikeRunnerActivity"
+            android:exported="true"
+            android:label="DSH Runtime Spike" />
+    </application>
+</manifest>

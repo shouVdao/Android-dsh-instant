@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "abi": "arm64-v8a",
+  "target": "aarch64-linux-musl",
+  "sizeBudgetBytes": 10485760,
+  "toolchain": {
+    "muslCross": {
+      "version": "gcc-11.2.1-musl",
+      "filename": "aarch64-linux-musl-cross.tgz",
+      "url": "https://musl.cc/aarch64-linux-musl-cross.tgz",
+      "sha256": "c909817856d6ceda86aa510894fa3527eac7989f0ef6e87b5721c58737a06c38"
+    },
+    "rust": {
+      "toolchain": "1.85.1",
+      "target": "aarch64-unknown-linux-musl"
+    }
+  },
+  "sources": {
+    "bash": {
+      "version": "5.2.37",
+      "filename": "bash-5.2.37.tar.gz",
+      "url": "https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz",
+      "sha256": "9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff",
+      "output": "libdsh_bash.so",
+      "license": "GPL-3.0-or-later"
+    },
+    "busybox": {
+      "version": "1.37.0",
+      "filename": "busybox-1.37.0.tar.bz2",
+      "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+      "sha256": "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4",
+      "output": "libdsh_busybox.so",
+      "license": "GPL-2.0-only"
+    },
+    "ripgrep": {
+      "version": "14.1.1",
+      "filename": "ripgrep-14.1.1.tar.gz",
+      "url": "https://github.com/BurntSushi/ripgrep/archive/refs/tags/14.1.1.tar.gz",
+      "sha256": "4dad02a2f9c8c3c8d89434e47337aa654cb0e2aa50e806589132f186bf5c2b66",
+      "output": "libdsh_rg.so",
+      "license": "MIT OR Unlicense"
+    }
+  }
+}

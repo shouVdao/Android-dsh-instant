@@ -1,0 +1,44 @@
+--- a/node.gyp
++++ b/node.gyp
+@@ -585,7 +585,8 @@
+       ],
+ 
+       'sources': [
+-        'src/node_main.cc'
++        'src/node_main.cc',
++        'src/getaddrinfo.c'
+       ],
+ 
+       'dependencies': [
+--- /dev/null
++++ b/src/getaddrinfo.c
+@@ -0,0 +1,29 @@
++/*
++ * Android Bionic /etc/hosts maps "ip6-localhost" to ::1 while "localhost" maps
++ * only to 127.0.0.1. Intercept getaddrinfo() via RTLD_NEXT without hardcoding
++ * any vendor or Termux paths so IPv6 localhost lookups resolve cleanly.
++ */
++#ifdef __ANDROID__
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <netdb.h>
++#include <string.h>
++
++int getaddrinfo(const char* node,
++                const char* service,
++                const struct addrinfo* hints,
++                struct addrinfo** result) {
++  typedef int (*getaddrinfo_fn)(const char*, const char*,
++                                const struct addrinfo*, struct addrinfo**);
++  getaddrinfo_fn real_getaddrinfo =
++      (getaddrinfo_fn)dlsym(RTLD_NEXT, "getaddrinfo");
++  if (!real_getaddrinfo) {
++    return EAI_FAIL;
++  }
++  if (hints != NULL && node != NULL &&
++      hints->ai_family == PF_INET6 && strcmp(node, "localhost") == 0) {
++    return real_getaddrinfo("ip6-localhost", service, hints, result);
++  }
++  return real_getaddrinfo(node, service, hints, result);
++}
++#endif

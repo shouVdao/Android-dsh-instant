@@ -1,0 +1,576 @@
+--- a/deps/openssl/config/asn1_asm.h
++++ b/deps/openssl/config/asn1_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/asn1_no-asm.h
++++ b/deps/openssl/config/asn1_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/asn1t_asm.h
++++ b/deps/openssl/config/asn1t_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/asn1t_no-asm.h
++++ b/deps/openssl/config/asn1t_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/bio_asm.h
++++ b/deps/openssl/config/bio_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/bio_no-asm.h
++++ b/deps/openssl/config/bio_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/bn_conf_asm.h
++++ b/deps/openssl/config/bn_conf_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/bn_conf_no-asm.h
++++ b/deps/openssl/config/bn_conf_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/cmp_asm.h
++++ b/deps/openssl/config/cmp_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/cmp_no-asm.h
++++ b/deps/openssl/config/cmp_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/cms_asm.h
++++ b/deps/openssl/config/cms_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/cms_no-asm.h
++++ b/deps/openssl/config/cms_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/comp_asm.h
++++ b/deps/openssl/config/comp_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/comp_no-asm.h
++++ b/deps/openssl/config/comp_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/conf_asm.h
++++ b/deps/openssl/config/conf_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/conf_no-asm.h
++++ b/deps/openssl/config/conf_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/configuration_asm.h
++++ b/deps/openssl/config/configuration_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/configuration_no-asm.h
++++ b/deps/openssl/config/configuration_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/core_names_asm.h
++++ b/deps/openssl/config/core_names_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/core_names_no-asm.h
++++ b/deps/openssl/config/core_names_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/crmf_asm.h
++++ b/deps/openssl/config/crmf_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/crmf_no-asm.h
++++ b/deps/openssl/config/crmf_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/crypto_asm.h
++++ b/deps/openssl/config/crypto_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/crypto_no-asm.h
++++ b/deps/openssl/config/crypto_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ct_asm.h
++++ b/deps/openssl/config/ct_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ct_no-asm.h
++++ b/deps/openssl/config/ct_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/dso_conf_asm.h
++++ b/deps/openssl/config/dso_conf_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/dso_conf_no-asm.h
++++ b/deps/openssl/config/dso_conf_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/err_asm.h
++++ b/deps/openssl/config/err_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/err_no-asm.h
++++ b/deps/openssl/config/err_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ess_asm.h
++++ b/deps/openssl/config/ess_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ess_no-asm.h
++++ b/deps/openssl/config/ess_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/fipskey_asm.h
++++ b/deps/openssl/config/fipskey_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/fipskey_no-asm.h
++++ b/deps/openssl/config/fipskey_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/include_asm.h.tmpl
++++ b/deps/openssl/config/include_asm.h.tmpl
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/include_no-asm.h.tmpl
++++ b/deps/openssl/config/include_no-asm.h.tmpl
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/lhash_asm.h
++++ b/deps/openssl/config/lhash_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/lhash_no-asm.h
++++ b/deps/openssl/config/lhash_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ocsp_asm.h
++++ b/deps/openssl/config/ocsp_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ocsp_no-asm.h
++++ b/deps/openssl/config/ocsp_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/opensslv_asm.h
++++ b/deps/openssl/config/opensslv_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/opensslv_no-asm.h
++++ b/deps/openssl/config/opensslv_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/param_names_asm.h
++++ b/deps/openssl/config/param_names_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/param_names_no-asm.h
++++ b/deps/openssl/config/param_names_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/pkcs12_asm.h
++++ b/deps/openssl/config/pkcs12_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/pkcs12_no-asm.h
++++ b/deps/openssl/config/pkcs12_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/pkcs7_asm.h
++++ b/deps/openssl/config/pkcs7_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/pkcs7_no-asm.h
++++ b/deps/openssl/config/pkcs7_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/safestack_asm.h
++++ b/deps/openssl/config/safestack_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/safestack_no-asm.h
++++ b/deps/openssl/config/safestack_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/srp_asm.h
++++ b/deps/openssl/config/srp_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/srp_no-asm.h
++++ b/deps/openssl/config/srp_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ssl_asm.h
++++ b/deps/openssl/config/ssl_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ssl_no-asm.h
++++ b/deps/openssl/config/ssl_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ui_asm.h
++++ b/deps/openssl/config/ui_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/ui_no-asm.h
++++ b/deps/openssl/config/ui_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_acert_asm.h
++++ b/deps/openssl/config/x509_acert_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_acert_no-asm.h
++++ b/deps/openssl/config/x509_acert_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_asm.h
++++ b/deps/openssl/config/x509_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_no-asm.h
++++ b/deps/openssl/config/x509_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_vfy_asm.h
++++ b/deps/openssl/config/x509_vfy_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509_vfy_no-asm.h
++++ b/deps/openssl/config/x509_vfy_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509v3_asm.h
++++ b/deps/openssl/config/x509v3_asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 
+--- a/deps/openssl/config/x509v3_no-asm.h
++++ b/deps/openssl/config/x509v3_no-asm.h
+@@ -1,5 +1,5 @@
+ #undef OPENSSL_LINUX
+-#if defined(__linux) && !defined(__ANDROID__)
++#if defined(__linux)
+ # define OPENSSL_LINUX 1
+ #endif
+ 

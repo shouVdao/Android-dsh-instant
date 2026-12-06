@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "abi": "arm64-v8a",
+  "destOs": "android",
+  "destCpu": "arm64",
+  "androidApiLevel": 29,
+  "node": {
+    "version": "24.23.0",
+    "filename": "node-v24.23.0.tar.xz",
+    "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0.tar.xz",
+    "sha256": "762120ef4b869f99a4225f6b5c469a6f62e103569b4888ae0f56da82e14b404e",
+    "satisfiesUpstreamEngines": "^24.22.3 || >=26.13.1"
+  },
+  "ndk": {
+    "version": "r28c",
+    "revision": "28.2.13676358",
+    "filename": "android-ndk-r28c-linux.zip",
+    "url": "https://dl.google.com/android/repository/android-ndk-r28c-linux.zip",
+    "sha256": "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f"
+  },
+  "configureFlags": [
+    "--prefix=/usr",
+    "--dest-cpu=arm64",
+    "--dest-os=android",
+    "--cross-compiling",
+    "--without-npm",
+    "--without-corepack",
+    "--with-intl=small-icu",
+    "--ninja"
+  ],
+  "patches": [
+    "patches/01-avoid-ficlone-ioctl.patch",
+    "patches/02-common-gypi.patch",
+    "patches/03-deps-uv-uv-gyp.patch",
+    "patches/04-deps-uv-sysinfo-memory.patch",
+    "patches/05-deps-uvwasi-readdir.patch",
+    "patches/06-deps-v8-trap-handler.patch",
+    "patches/07-src-node-internals-posix-creds.patch",
+    "patches/08-src-node-report-cpu-info.patch",
+    "patches/09-tools-gyp-ninja-shared-intermediate-dir.patch",
+    "patches/10-tools-v8-toolchain-gypi.patch",
+    "patches/11-tools-v8-gyp.patch",
+    "patches/12-src-debug-utils-stderr.patch",
+    "patches/13-src-getaddrinfo-localhost-ipv6.patch",
+    "patches/14-deps-uv-process-no-setuid.patch",
+    "patches/15-deps-zlib-android-getauxval.patch",
+    "patches/16-deps-openssl-android-arm64-asm.patch",
+    "patches/17-deps-openssl-config-android-headers.patch"
+  ],
+  "output": {
+    "binary": "libdsh_node.so",
+    "allowedNeeded": [
+      "libc.so",
+      "libm.so",
+      "libdl.so",
+      "liblog.so"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+--- a/deps/openssl/openssl_asm.gypi
++++ b/deps/openssl/openssl_asm.gypi
+@@ -8,7 +8,7 @@
+       'includes': ['config/archs/linux64-s390x/asm/openssl.gypi'],
+     }, 'target_arch=="arm" and OS=="linux"', {
+       'includes': ['config/archs/linux-armv4/asm/openssl.gypi'],
+-    }, 'target_arch=="arm64" and OS in "linux openharmony"', {
++    }, 'target_arch=="arm64" and OS in "linux android openharmony"', {
+       'includes': ['config/archs/linux-aarch64/asm/openssl.gypi'],
+     }, 'target_arch=="arm64" and OS=="mac"', {
+       'includes': ['config/archs/darwin64-arm64-cc/asm/openssl.gypi'],
+--- a/deps/openssl/openssl-cl_asm.gypi
++++ b/deps/openssl/openssl-cl_asm.gypi
+@@ -8,7 +8,7 @@
+       'includes': ['config/archs/linux64-s390x/asm/openssl-cl.gypi'],
+     }, 'target_arch=="arm" and OS=="linux"', {
+       'includes': ['config/archs/linux-armv4/asm/openssl-cl.gypi'],
+-    }, 'target_arch=="arm64" and OS in "linux openharmony"', {
++    }, 'target_arch=="arm64" and OS in "linux android openharmony"', {
+       'includes': ['config/archs/linux-aarch64/asm/openssl-cl.gypi'],
+     }, 'target_arch=="ia32" and OS=="freebsd"', {
+       'includes': ['config/archs/BSD-x86/asm/openssl-cl.gypi'],
+--- a/deps/openssl/openssl-fips_asm.gypi
++++ b/deps/openssl/openssl-fips_asm.gypi
+@@ -8,7 +8,7 @@
+       'includes': ['config/archs/linux64-s390x/asm/openssl-fips.gypi'],
+     }, 'target_arch=="arm" and OS=="linux"', {
+       'includes': ['config/archs/linux-armv4/asm/openssl-fips.gypi'],
+-    }, 'target_arch=="arm64" and OS in "linux openharmony"', {
++    }, 'target_arch=="arm64" and OS in "linux android openharmony"', {
+       'includes': ['config/archs/linux-aarch64/asm/openssl-fips.gypi'],
+     }, 'target_arch=="arm64" and OS=="mac"', {
+       'includes': ['config/archs/darwin64-arm64-cc/asm/openssl-fips.gypi'],
