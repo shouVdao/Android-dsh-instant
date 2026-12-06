@@ -1,0 +1,60 @@
+# @dsh-instant/dsh-sandbox-android — bundle-patch rows for Task 07.
+#
+# Merge target: packages/bundle-android-app/cordis.patch.yml (owned by Task 06;
+# the lead merges these rows — this file is the reviewable source of truth).
+#
+# Upstream patch semantics (vendor/include/src/patch.ts, applyEntryPatches):
+#   * a patch entry that carries `name` is SKIPPED unless it equals the target
+#     row's name (`patch: name mismatch … skipping`), and `name` is stripped
+#     from the overrides — a row cannot be renamed in place;
+#   * `config` replaces the whole config object (no deep merge);
+#   * `insert` appends rows; the base bundle is one flat root list (no groups).
+#
+# Therefore the upstream row is disabled and the Android provider is inserted
+# under a new id instead of "replacing" `sandbox` by name.
+
+# 1) The upstream provider cannot serve Android: PLATFORM_CHAINS has no
+#    'android' entry, so every confined call fails closed with
+#    `sandbox-local: no usable sandbox backend`.
+- id: sandbox
+  name: '@deepseek-ai/dsh-sandbox-local'
+  disabled: true
+
+# 2) The real provider. Config is optional: appDataRoot/dshHome/workspacesRoot/
+#    tempRoot are derived from DSH_HOME (exported by DshProcess.kt), giving
+#      workspacesRoot = <filesDir>/workspaces
+#    tempRoot       = <filesDir>/tmp
+#    launcherPath   = landlock-run   (PATH -> <filesDir>/runtime-env/bin)
+- insert:
+    - id: sandbox-android
+      name: '@dsh-instant/dsh-sandbox-android'
+      config:
+        # Tier 2 (Landlock unusable) behaviour. The real Android 16 image under
+        # u:r:untrusted_app answers `landlock-run --probe` with exit 125 and
+        # "landlock-run: landlock is not enforced by this kernel", i.e. unusable.
+        #   strict   — fail closed: every confined tool call throws
+        #              SANDBOX_UNAVAILABLE and nothing runs unconfined.
+        #   approval — identical refusal, but the message names the
+        #              danger-full-access + justification escalation path.
+        #   app-uid  — OPT-IN "App-UID boundary + tool-layer approval"; reported
+        #              as enforcement: 'partial', never 'full'. The child keeps
+        #              the app UID, so it can reach app-private data — do not
+        #              enable on shared/untrusted devices.
+        fallback: strict
+        # probeTimeoutMs: 2000
+        # probeTtlMs: 300000
+        # launcherPath: landlock-run
+        # additionalWritableRoots: []
+
+# 3) Recommended companion row (lead-owned): the base bundle pins
+#    `workspaceRoot: process.cwd()`. On Android the host cwd is the runtime
+#    install directory (`paths.current`), not an agent workspace, so a
+#    session-less workspace-write call would be bounded by the install tree.
+#    Caveat: when a session exists, sandbox-policy uses the session's cwd and
+#    ignores this value — the host must still create sessions in a workspace
+#    (see docs/tasks/07-implementation-notes.md, LEAD TODO 2).
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.env.DSH_HOME ? process.env.DSH_HOME.replace(/\/dsh-home$/, '/workspaces/default') : process.cwd()

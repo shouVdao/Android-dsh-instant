@@ -1,0 +1,21 @@
+# @dsh-instant/dsh-android-shell — bundle-patch rows for Task 07.
+#
+# Merge target: packages/bundle-android-app/cordis.patch.yml (owned by Task 06;
+# the lead merges these rows). Insert semantics: root `insert` appends rows.
+#
+# This adapter does NOT register ctx.shell: the upstream dsh-bash-sandbox row
+# keeps owning the shell contract. This row only composes PATH, installs the
+# stable shims directory and writes BASH_ENV for SELinux-denied symlink exec.
+- insert:
+    - id: android-shell
+      name: '@dsh-instant/dsh-android-shell'
+      config:
+        # symlinks are re-created idempotently at boot; they live outside
+        # runtime-env/bin because DshProcess.linkTools() wipes that directory.
+        installShims: true
+        # rg is the only tool whose upstream lookup bypasses PATH (it goes
+        # through @vscode/ripgrep); a BASH_ENV function keeps it usable.
+        bashEnvFallbackTools: ['rg']
+        unsetNames: ['DSH_ANDROID_SESSION']
+        # exportBashEnv: true   # default: BASH_ENV is exported into the host env
+        # bashEnvFile: <appData>/runtime/bash_env.sh

@@ -67,3 +67,25 @@ The concrete upstream items required for first-class `process.platform === 'andr
   `requireBuiltin` 绕过此依赖，属过渡方案，上游修复后应删除。
 - 有 `--import` 预加载时 stdout 可被完整接管（就绪行不再打印、进程仍正常服务），这正是
   `runtime-builder/android/host-bootstrap.mjs` 捕获实际端口交给 Kotlin 的手段。
+
+---
+
+## Task 07 additions: Android sandbox provider + shell adaptation (2026-12-05)
+
+Found while implementing `@dsh-instant/dsh-sandbox-android` and
+`@dsh-instant/dsh-android-shell`. The P2 `dsh-sandbox-local` row above still holds;
+these are the items that still need an upstream change **even though** the
+`ctx.sandbox` seam lets us ship the provider without a fork.
+
+| # | Package / location | Phenomenon on `android-arm64` | Minimal upstream fix | Local no-fork workaround |
+| --- | --- | --- | --- | --- |
+| S1 | `@deepseek-ai/dsh-sandbox-local` — `packages/sandbox/sandbox-local/src/profiles.ts` (`landlockProfileArgs`), `packages/sandbox/sandbox/src/roots.ts` (`workspaceWritableRoots`) | Workspace-write grants push the literal `/tmp`, which does not exist on Android (no writable root-level tmp); the grant is at best a no-op and at worst an `ENOENT`-prone grant. Read-only grants `/` + `/dev/null` are fine. | Grant `canonicalPath(tmpdir())` (or a new `temporaryRoots` provider config) instead of the hard-coded `/tmp`, and let the deployment point it at a private directory. | Our provider builds the argv itself (`packages/dsh-sandbox-android/src/landlock.ts`, `landlockGrantArgv`): `--ro / --rw /dev/null --rw <filesDir>/tmp --rw <workspace> [--rw <extra>…] -- <argv>`. Verified by unit tests only; device probe on the current Android 16 image returns exit 125 (kernel Landlock not enforced under `untrusted_app`), so S1 is latent. |
+| S2 | `@deepseek-ai/dsh-bash-local`, `@deepseek-ai/dsh-bash-sandbox` — `packages/shell/bash-local/src/index.ts` (`executeArgv(['bash','-c',command])`) | The executor hard-codes the bare name `bash` and relies on PATH. Android W^X forbids execve of app-private copies and some SELinux builds deny execve of app-data symlinks, so the device needs an absolute `bash` in `nativeLibraryDir`. | Add a `bashPath`/`shellPath` config (default `'bash'`) used by `executeArgv`, and/or honour `DSH_BASH` exported by `shell-env`. | `DshProcess.kt` publishes `bash → libdsh_bash.so` in `runtime-env/bin` first on PATH; `dsh-android-shell` composes the PATH (`src/path.ts`, `composeAndroidPath`) and, where symlink exec is denied, writes a `BASH_ENV` (`src/bashenv.ts`) that defines absolute-path functions. No fork required either way. |
+| S3 | `vendor/include/src/patch.ts` — bundle patch engine (`applyPatches` / `applyEntryPatches`) | A patch entry carrying `name` is skipped with `patch: name mismatch … skipping` when it does not equal the target row's name; `name` is also stripped from the overrides. A bundle therefore cannot swap `sandbox: @deepseek-ai/dsh-sandbox-local` for `sandbox: @dsh-instant/dsh-sandbox-android` in place. | Allow an explicit replace operation (e.g. `replace: true` on the patch, or accept a `name` change while keeping `id`), and document that `config` is replaced wholesale. | Disable the upstream row and insert the Android provider under a new id: see `packages/dsh-sandbox-android/cordis.patch.yml` (merged by the lead into `packages/bundle-android-app/cordis.patch.yml`). |
+| S4 | `@deepseek-ai/dsh-util-ripgrep` (same as the P1 row above) | With `rg` on PATH (our symlink) the search binary works, but the ripgrep tool still resolves through `resolveRgPath()`/`@vscode/ripgrep`, which has no `android-arm64` build and would violate W^X if copied into `node_modules`. | As P1: explicit `rgPath` option or sidecar lookup. | `dsh-android-shell` exposes the resolved `facts.rg` (`nativeLibraryDir/libdsh_rg.so`) and its `BASH_ENV` fallback makes bare `rg` exec that path inside bash. The tool-level `rgPath` row is still a lead-owned bundle config once upstream exposes it. |
+
+Environment isolation note (no upstream change): `packages/subprocess/subprocess/src/types.ts`
+`scrubbedParentEnv()` keeps `PATH`/`HOME`/locale/proxy and drops every `DSH_*` plus
+`/KEY|PASSWORD|SECRET|TOKEN/i` name, which is exactly the credential boundary the sandbox
+provider needs; `dsh-android-shell` additionally `unset`s `DSH_ANDROID_SESSION` in its
+`BASH_ENV` in case the host ever exports it.
