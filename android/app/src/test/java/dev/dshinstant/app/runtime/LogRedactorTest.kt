@@ -58,6 +58,18 @@ class LogRedactorTest {
             "Set-Cookie: <redacted>",
             redactor.normalize("Set-Cookie: dsh_android_session=abc123; Path=/; HttpOnly"),
         )
+        assertEquals(
+            "dsh-android-session=<redacted>",
+            redactor.normalize("dsh-android-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        )
+    }
+
+    @Test
+    fun masksDynamicallyRegisteredSecrets() {
+        val dynamic = LogRedactor()
+        val secret = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        dynamic.addSecret(secret)
+        assertEquals("leaked=<redacted>", dynamic.normalize("leaked=$secret"))
     }
 
     @Test

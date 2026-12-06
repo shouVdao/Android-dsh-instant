@@ -92,8 +92,9 @@ internal object HostFrameCodec {
     /** Encode the shutdown request the shell sends before it escalates to signals. */
     fun requestShutdown(reason: String, graceMs: Long): String = JSONObject()
         .put("type", "shutdown")
+        .put("protocolVersion", PROTOCOL_VERSION)
         .put("reason", reason)
         .put("graceMs", graceMs)
-        .put("requestedBy", "android-shell")
+        .put("requestedBy", "shell")
         .toString()
 }

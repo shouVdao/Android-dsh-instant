@@ -1,0 +1,11 @@
+# Android loopback authentication overlay (Task 05).
+#
+# In local Android mode, loopback requests authenticate exclusively through
+# `@dsh-instant/dsh-android-auth` using the single-use `dsh-android-session`
+# HttpOnly; SameSite=Strict cookie negotiated over the private IPC socket.
+#
+# Disabling `authentication-token` removes the `?token=` URL exchange and
+# `/connect?token=` endpoints while keeping upstream `remote-connection`
+# untouched so users who explicitly enable device sharing still work.
+- id: authentication-token
+  disabled: true

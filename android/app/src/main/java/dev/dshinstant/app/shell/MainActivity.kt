@@ -52,6 +52,9 @@ import dev.dshinstant.app.hosts.HostController
 import dev.dshinstant.app.hosts.HostEntry
 import dev.dshinstant.app.runtime.RuntimeClient
 import dev.dshinstant.app.runtime.RuntimeState
+import dev.dshinstant.app.security.HostAuthHandshake
+import dev.dshinstant.app.security.LoopbackCookieManager
+import dev.dshinstant.app.security.SafeUriPolicy
 import dev.dshinstant.app.ui.HostBarView
 import java.io.File
 
@@ -73,6 +76,12 @@ class MainActivity : Activity() {
 
     /** The one loopback origin the shell may display: the bundled runtime it started. */
     private var localOrigin: String? = null
+
+    /** Last loopback port allocated by the local runtime, used to purge stale cookies on stop/restart. */
+    private var lastLocalPort: Int? = null
+
+    /** Isolated WebView CookieManager wrapper for `127.0.0.1` loopback auth cookies (Task 05 §2.2). */
+    private val loopbackCookies by lazy { LoopbackCookieManager() }
     private var pageFailed = false
     private var deviceOnline = true
     private var reloadWhenOnline = false
@@ -140,10 +149,9 @@ class MainActivity : Activity() {
 
         runtime = RuntimeClient(this)
         runtime.onState = { state -> onRuntimeState(state) }
-        runtime.onLoginUrl = { url ->
-            Log.i("DshShell", "login url received; bootPage=$bootPageVisible")
-            // The switch guard decides: it follows a stale local page, ignores a remote host.
-            switchToLocalHost(url)
+        runtime.onAuthSession = { session ->
+            Log.i("DshShell", "local auth session received for ${session.host}:${session.port}; bootPage=$bootPageVisible")
+            onLocalAuthSession(session)
         }
         runtime.onLogs = { lines ->
             val view = web
@@ -188,6 +196,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        runtime.wipeAuthSession()
         runtime.disconnect()
         (getSystemService(ConnectivityManager::class.java))?.let { manager ->
             runCatching { manager.unregisterNetworkCallback(networkCallback) }
@@ -356,18 +365,35 @@ class MainActivity : Activity() {
         runtime.requestLogs()
     }
 
+    /** Inject the HttpOnly; SameSite=Strict loopback cookie, wipe the in-memory secret, and open the UI. */
+    private fun onLocalAuthSession(session: RuntimeClient.LocalAuthSession) {
+        val credential = session.copyCredential() ?: return
+        val originUrl = try {
+            ensureWebView()
+            loopbackCookies.installSessionCookie(session.host, session.port, credential)
+        } catch (exception: IllegalArgumentException) {
+            Log.w("DshShell", "refused invalid local auth session: ${exception.message}")
+            return
+        } finally {
+            HostAuthHandshake.wipe(credential)
+            session.wipe()
+        }
+        lastLocalPort = session.port
+        switchToLocalHost(originUrl)
+    }
+
     /** Leave the loading page for the real local origin; the bridge goes away with it. */
     private fun switchToLocalHost(url: String) {
         Log.i("DshShell", "switching to the local host")
-        val origin = url.substringBefore('?')
+        val origin = url.substringBefore('?').trimEnd('/')
         val showingLocal = currentOrigin == null || currentOrigin!!.startsWith(LOOPBACK_PREFIX)
         if (!bootPageVisible && !showingLocal) return
-        if (!bootPageVisible && origin == currentOrigin && !pageFailed) return
+        if (!bootPageVisible && origin == currentOrigin?.trimEnd('/') && !pageFailed) return
         bootPageVisible = false
         localOrigin = origin
         val view = ensureWebView()
         bootPage.detach(view)
-        navigate(url)
+        navigate("$origin/")
     }
 
     /** Push runtime state to the loading page and switch to the product once it is reachable. */
@@ -378,20 +404,33 @@ class MainActivity : Activity() {
         when (state) {
             is RuntimeState.Running -> {
                 localOrigin = "http://${state.host}:${state.port}"
-                Log.i("DshShell", "state running; url known=${runtime.loginUrl != null}")
-                val url = runtime.loginUrl
-                if (url != null) {
-                    switchToLocalHost(url)
-                } else if (view != null && bootPageVisible) {
-                    bootPage.pushHint(view, getString(R.string.boot_login_ready_missing))
-                } else if (pageFailed && currentOrigin?.startsWith("http://127.0.0.1:") == true) {
-                    // The host came back on another port without a fresh token; the old session
-                    // cookie is still in the profile, so a plain reload of the live origin may work.
+                lastLocalPort = state.port
+                val session = runtime.authSession
+                Log.i("DshShell", "state running on ${state.host}:${state.port}; sessionPending=${session != null}")
+                if (session != null) {
+                    onLocalAuthSession(session)
+                } else if (pageFailed && currentOrigin?.startsWith(LOOPBACK_PREFIX) == true) {
                     switchToLocalHost("${localOrigin}/")
                 }
             }
 
-            is RuntimeState.Failed -> toast(state.message)
+            RuntimeState.Starting,
+            RuntimeState.Stopping,
+            RuntimeState.NotInstalled,
+            is RuntimeState.Installed,
+            -> {
+                loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                if (state !is RuntimeState.Starting) {
+                    localOrigin = null
+                    lastLocalPort = null
+                }
+            }
+
+            is RuntimeState.Failed -> {
+                loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                toast(state.message)
+            }
+
             else -> Unit
         }
     }
@@ -685,9 +724,15 @@ class MainActivity : Activity() {
         if (stored.isEmpty()) {
             labels += getString(R.string.host_list_empty)
         }
-        // 通知被拒时（本机默认如此）通知栏里就没有停止入口，所以宿主活着时列表里也要能停。
+        // 通知被拒时（本机默认如此）通知栏里就没有停止入口，所以宿主活着时列表里也要能重启或停止。
         val hostAlive = lastRuntimeState.let {
             it is RuntimeState.Running || it is RuntimeState.Starting || it is RuntimeState.Installing
+        }
+        val restartRow = if (hostAlive) {
+            labels += getString(R.string.host_list_local_restart)
+            labels.lastIndex
+        } else {
+            -1
         }
         val stopRow = if (hostAlive) {
             labels += getString(R.string.host_list_local_stop)
@@ -700,9 +745,22 @@ class MainActivity : Activity() {
             .setTitle(R.string.host_list_title)
             .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)) { _, which ->
                 when {
+                    which == restartRow -> {
+                        hostListDialog?.dismiss()
+                        Log.i("DshShell", "host list: restart requested")
+                        loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                        localOrigin = null
+                        lastLocalPort = null
+                        showBootPage()
+                        runtime.restart()
+                    }
+
                     which == stopRow -> {
                         hostListDialog?.dismiss()
-                        android.util.Log.i("DshShell", "host list: stop requested")
+                        Log.i("DshShell", "host list: stop requested")
+                        loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                        localOrigin = null
+                        lastLocalPort = null
                         runtime.stop()
                     }
 
@@ -928,12 +986,22 @@ class MainActivity : Activity() {
             callback.onReceiveValue(null)
             return
         }
-        val uris = mutableListOf<Uri>()
+        val rawUris = mutableListOf<Uri>()
         data.clipData?.let { clip ->
-            for (index in 0 until clip.itemCount) clip.getItemAt(index)?.uri?.let(uris::add)
+            for (index in 0 until clip.itemCount) clip.getItemAt(index)?.uri?.let(rawUris::add)
         }
-        data.data?.let(uris::add)
-        callback.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+        data.data?.let(rawUris::add)
+        val resolver = SafeUriPolicy.androidResolver(packageManager)
+        val allowed = mutableListOf<Uri>()
+        var rejectedAny = false
+        for (uri in rawUris) {
+            when (SafeUriPolicy.validateExternalContentUri(uri.toString(), packageName, resolver)) {
+                is SafeUriPolicy.UriDecision.Allowed -> allowed += uri
+                is SafeUriPolicy.UriDecision.Rejected -> rejectedAny = true
+            }
+        }
+        if (rejectedAny) toast(R.string.toast_blocked_uri)
+        callback.onReceiveValue(allowed.takeIf { it.isNotEmpty() }?.toTypedArray())
     }
 
     override fun onRequestPermissionsResult(

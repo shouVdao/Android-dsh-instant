@@ -113,9 +113,10 @@ class RuntimeProtocolTest {
         val json = JSONObject(HostFrameCodec.requestShutdown("user stopped the runtime", 5000))
 
         assertEquals("shutdown", json.getString("type"))
+        assertEquals(1, json.getInt("protocolVersion"))
         assertEquals("user stopped the runtime", json.getString("reason"))
         assertEquals(5000, json.getLong("graceMs"))
-        assertEquals("android-shell", json.getString("requestedBy"))
+        assertEquals("shell", json.getString("requestedBy"))
         assertTrue(json.has("type"))
     }
 }

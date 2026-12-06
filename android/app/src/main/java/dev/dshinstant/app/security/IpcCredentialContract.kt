@@ -1,13 +1,17 @@
 package dev.dshinstant.app.security
 
 /**
- * Boundary for credential handling (task 02).
+ * Shared constants for the private IPC credential handshake (Task 02 / Task 05).
  *
- * Decision D7 in docs/architecture.md: the runtime prints one short-lived credential
- * on its own stdout; the shell keeps it in memory, hands it to the WebView exactly
- * once, and never writes it to args, environment files or the WebView URL.
+ * Decision D7 in `docs/architecture-direction.md`: the shell generates a 256-bit CSPRNG
+ * credential, sends it once to the host over the private UID-restricted Unix domain socket,
+ * injects it into WebView as an `HttpOnly; SameSite=Strict` cookie, and never exposes it in
+ * argv, environment variables, URLs, logs, or files.
  */
 object IpcCredentialContract {
     /** Base64url length of a 32-byte credential. */
-    const val CREDENTIAL_LENGTH: Int = 43
+    const val CREDENTIAL_LENGTH: Int = HostAuthHandshake.CREDENTIAL_LENGTH
+
+    /** Cookie name shared with `@dsh-instant/dsh-android-auth`. */
+    const val SESSION_COOKIE_NAME: String = HostAuthHandshake.SESSION_COOKIE_NAME
 }

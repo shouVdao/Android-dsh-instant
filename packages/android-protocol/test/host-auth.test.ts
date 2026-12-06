@@ -174,11 +174,11 @@ describe('host auth frame directions', () => {
     expect(Object.keys(HOST_AUTH_DIRECTIONS).sort()).toEqual([...HOST_AUTH_FRAME_TYPES].sort());
   });
 
-  it('keeps only shutdown as shell -> host', () => {
+  it('keeps auth-credential and shutdown as shell -> host', () => {
     const fromShell = HOST_AUTH_FRAME_TYPES.filter(
       (type) => HOST_AUTH_DIRECTIONS[type] === 'shell->host',
     );
-    expect(fromShell).toEqual(['shutdown']);
+    expect(fromShell).toEqual(['auth-credential', 'shutdown']);
   });
 
   it('recognizes frame type names', () => {

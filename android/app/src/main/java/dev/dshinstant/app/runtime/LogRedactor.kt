@@ -23,10 +23,23 @@ internal class LogRedactor(
     data class Entry(val seq: Long, val line: String)
 
     /** Secrets worth masking: long enough to be credentials, unique to avoid a quadratic scan. */
-    private val secrets: List<String> = knownSecrets
+    private val secrets: MutableList<String> = knownSecrets
         .filter { it.length >= MIN_SECRET_LENGTH }
         .distinct()
         .sortedByDescending { it.length }
+        .toMutableList()
+
+    /** Register a newly generated runtime secret so late log lines can never leak it. */
+    @Synchronized
+    fun addSecret(secret: String) {
+        if (secret.length < MIN_SECRET_LENGTH) return
+        if (secret in secrets) return
+        secrets.add(secret)
+        secrets.sortByDescending { it.length }
+        while (secrets.size > MAX_DYNAMIC_SECRETS) {
+            secrets.removeAt(secrets.lastIndex)
+        }
+    }
 
     /** Newest-last ring; `ArrayDeque.removeFirst()` drops the oldest line once over capacity. */
     private val lines = ArrayDeque<Entry>(capacity.coerceAtMost(64))
@@ -98,6 +111,9 @@ internal class LogRedactor(
         /** Shorter injected values are too likely to be ordinary words to mask globally. */
         const val MIN_SECRET_LENGTH = 8
 
+        /** Maximum number of dynamic secrets retained for redaction across restarts. */
+        const val MAX_DYNAMIC_SECRETS = 32
+
         /** Replacement for every masked credential. */
         const val MASK = "<redacted>"
 
@@ -111,6 +127,7 @@ internal class LogRedactor(
             Regex("""(?i)(authorization\s*:\s*bearer\s+)([^\s,;]+)""") to "$1" + MASK,
             Regex("""(?i)((?:proxy-)?authorization\s*:\s*)(?!bearer\b)([^\s,;]+)""") to "$1" + MASK,
             Regex("""(?i)((?:set-)?cookie\s*:\s*)([^\r\n]+)""") to "$1" + MASK,
+            Regex("""(?i)(dsh-android-session=)([^\s;,"']+)""") to "$1" + MASK,
             // Only values of at least 8 characters are treated as credentials; `token=0` stays readable.
             Regex("""(?i)([?&;](?:token|access_token|refresh_token|id_token|cookie|password|secret)=)([^&\s"'#]{8,})""") to "$1" + MASK,
             Regex("""(?i)(x-api-key\s*:\s*)([^\s,;]+)""") to "$1" + MASK,

@@ -7,9 +7,12 @@ import { validateHostAuthFrame, formatAjvErrors } from './schemas.js';
  * Startup and authentication handshake frames.
  *
  * Order (happy path): shell creates the private IPC channel -> host emits
- * `starting` -> host emits `auth-credential` -> shell injects the credential as
- * an HttpOnly; SameSite=Strict cookie -> host emits `ready`. Any failure emits
- * `fatal`; shutdown is shell -> host `shutdown`, host -> shell `shutdown-complete`.
+ * `starting` -> shell generates a 256-bit CSPRNG credential and emits
+ * `auth-credential` once -> host validates and registers `dsh-android-auth` ->
+ * host emits `ready` -> shell injects the credential as an
+ * `HttpOnly; SameSite=Strict` cookie and loads the loopback origin. Any failure
+ * emits `fatal`; shutdown is shell -> host `shutdown`, host -> shell
+ * `shutdown-complete`.
  */
 export interface StartingFrame {
   readonly type: 'starting';
@@ -98,7 +101,7 @@ export type HandshakeDirection = 'host->shell' | 'shell->host';
 /** Which side is allowed to send each frame. Peers must reject frames sent the wrong way. */
 export const HOST_AUTH_DIRECTIONS: Readonly<Record<HostAuthFrameType, HandshakeDirection>> = {
   starting: 'host->shell',
-  'auth-credential': 'host->shell',
+  'auth-credential': 'shell->host',
   ready: 'host->shell',
   fatal: 'host->shell',
   shutdown: 'shell->host',

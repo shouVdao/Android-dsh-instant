@@ -12,6 +12,7 @@
     <string name="host_list_local">本机引擎</string>
     <string name="host_list_local_unavailable">本机运行时未就绪</string>
     <string name="host_list_local_ready">内置运行时</string>
+    <string name="host_list_local_restart">重启本机宿主</string>
     <string name="host_list_local_stop">停止本机宿主</string>
     <string name="host_list_add">添加直连主机…</string>
     <string name="host_list_current">当前</string>
@@ -46,6 +47,7 @@
     <string name="toast_back_again_hosts">再按一次返回主机列表</string>
     <string name="toast_back_again_exit">再按一次退出</string>
     <string name="toast_blocked_link">已阻止不安全的链接</string>
+    <string name="toast_blocked_uri">已阻止不安全的文件来源</string>
     <string name="toast_ssl_error">无法验证服务器证书，已停止加载</string>
     <string name="toast_download_started">已开始下载</string>
     <string name="toast_download_failed">无法下载该内容</string>
@@ -65,4 +67,10 @@
     <string name="notification_permission_hint">通知权限未开启：本地宿主仍会运行，但状态栏不会显示通知。</string>
     <string name="boot_login_ready_missing">宿主已就绪，但没有拿到一次性登录地址，请重试。</string>
     <string name="boot_splash_text">正在准备本地运行时…</string>
+
+    <!-- 任务 06：Android profile 安全模式恢复 -->
+    <string name="boot_recover">安全模式恢复</string>
+    <string name="boot_recover_confirm">安全模式会把当前 profile 补丁备份为 cordis.patch.yml.bak-&lt;时间戳&gt;，并用默认补丁重启。会话、凭据和已解压的运行时都会保留。继续？</string>
+    <string name="toast_profile_recovered">已备份 profile 补丁：%1$s</string>
+    <string name="toast_profile_recovered_no_backup">profile 没有可备份的补丁，已写入默认补丁</string>
 </resources>
