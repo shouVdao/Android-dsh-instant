@@ -1,0 +1,23 @@
+# Task 08 — Android capability seam bundle fragment.
+#
+# The lead merges these rows into packages/bundle-android-app/cordis.patch.yml
+# (task 06 already provisions equivalent rows; this file is the authoritative
+# fragment owned by task 08 and documents the bridge's optional config).
+#
+# Patch semantics: rows addressed by id override only the fields they name,
+# and `config` is replaced wholesale.
+
+- id: dsh-instant-android
+  name: '@dsh-instant/dsh-android'
+
+- id: dsh-instant-android-bridge
+  name: '@dsh-instant/dsh-android-bridge'
+  # config:
+  #   # Optional; defaults to the DSH_ANDROID_CAPABILITY_SOCKET env var that the
+  #   # Kotlin host passes to the Node runtime. Keep this commented so the
+  #   # bundle stays environment-driven.
+  #   socketPath: ''
+  #   eagerConnect: true
+
+- id: dsh-instant-android-notifications
+  name: '@dsh-instant/dsh-android-notifications'

@@ -47,6 +47,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import dev.dshinstant.app.R
+import dev.dshinstant.app.capability.CapabilityRuntime
 import dev.dshinstant.app.hosts.FilesHostStore
 import dev.dshinstant.app.hosts.HostController
 import dev.dshinstant.app.hosts.HostEntry
@@ -168,6 +169,10 @@ class MainActivity : Activity() {
                 },
             )
         }
+        // Task 08: the capability server lives in this (UI) process; the Node host in
+        // `:host` only dials it. The transparent host activity is launched on demand by
+        // CapabilityRuntime.awaitUiBridge() so it never swallows the Back key while idle.
+        CapabilityRuntime.ensureStarted(applicationContext)
         // Binding only reads the current state; the start on a cold launch happens below.
         runtime.connect()
 

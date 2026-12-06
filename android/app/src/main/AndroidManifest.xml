@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- 任务 04：本地宿主的前台服务。POST_NOTIFICATIONS 被拒绝时服务仍需保持运行，只失去通知可见性。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -52,6 +53,61 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the bundled DeepSeek Harness Node runtime and its local web UI on 127.0.0.1 for the in-app browser. The user starts it explicitly from the local engine entry and it stops when they stop it or close the app." />
         </service>
+
+        <!--
+            任务 08：能力通道的 UI 代理 Activity。必须在 MainActivity 的任务内启动，
+            本身不可见；它只负责把 SAF/相机请求转交给系统 UI。
+        -->
+        <activity
+            android:name=".capability.CapabilityHostActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 任务 08：QR 扫描页，仅由能力通道内部启动。 -->
+        <activity
+            android:name=".capability.QrScannerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!--
+            任务 08：外部分享入口。所有 URI 必须先通过 SafeUriPolicy 校验，
+            非法输入静默丢弃（不弹错误、不记录 URI）。file:// 也注册以便静默拒绝。
+        -->
+        <activity
+            android:name=".capability.ShareReceiverActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+        </activity>
+
+        <!-- 任务 08：通知点击事件；仅通过显式 PendingIntent 触发。 -->
+        <receiver
+            android:name=".capability.NotificationClickReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.dshinstant.app.NOTIFICATION_CLICK" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

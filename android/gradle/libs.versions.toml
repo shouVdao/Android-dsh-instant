@@ -3,11 +3,13 @@ agp = "9.1.0"
 coroutines = "1.11.0"
 junit = "4.13.2"
 org-json = "20260814"
+zxing = "3.5.3"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 org-json = { module = "org.json:json", version.ref = "org-json" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

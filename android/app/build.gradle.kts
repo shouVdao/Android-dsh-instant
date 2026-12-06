@@ -87,6 +87,8 @@ android {
 dependencies {
     // Foreground service state is published as StateFlow to the loading page.
     implementation(libs.kotlinx.coroutines.android)
+    // Task 08: QR decoding only (camera preview uses platform Camera2 APIs).
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
 }
