@@ -63,7 +63,10 @@ class DshHostService : Service() {
     /** Host process factory; may only be called from [work]. */
     private lateinit var hostRunner: DshProcess
 
-    /** Bundled Android profile (`$DSH_HOME/profiles/android`); safe-mode recovery owner. */
+    /** Bundled Android profile (`$DSH_HOME/profiles/android` or `android-client`); safe-mode recovery owner. */
+    @Volatile
+    private var activeProfileName: String = AndroidProfile.PROFILE_NAME
+
     private lateinit var profile: AndroidProfile
 
     /** Single thread that owns install, launch and stop. */
@@ -179,6 +182,7 @@ class DshHostService : Service() {
             }
 
             RuntimeContract.ACTION_RESTART -> {
+                updateRequestedProfile(intent.getStringExtra(RuntimeContract.EXTRA_PROFILE))
                 promoteToForeground()
                 requestRestart()
                 return START_NOT_STICKY
@@ -191,6 +195,7 @@ class DshHostService : Service() {
 
             else -> Unit
         }
+        updateRequestedProfile(intent?.getStringExtra(RuntimeContract.EXTRA_PROFILE))
         promoteToForeground()
         requestStart()
         return START_NOT_STICKY
@@ -226,12 +231,14 @@ class DshHostService : Service() {
 
             RuntimeContract.MSG_DISCONNECT -> message.replyTo?.let { removeSubscriber(it) }
             RuntimeContract.MSG_START -> {
+                updateRequestedProfile(message.data.getString(RuntimeContract.EXTRA_PROFILE))
                 promoteToForeground()
                 requestStart()
             }
 
             RuntimeContract.MSG_STOP -> requestStop()
             RuntimeContract.MSG_RESTART -> {
+                updateRequestedProfile(message.data.getString(RuntimeContract.EXTRA_PROFILE))
                 promoteToForeground()
                 requestRestart()
             }
@@ -312,8 +319,27 @@ class DshHostService : Service() {
         launchRuntime()
     }
 
+    private fun updateRequestedProfile(raw: String?) {
+        if (raw.isNullOrBlank()) return
+        val normalized = AndroidProfile.normalizeProfileName(raw)
+        if (normalized != activeProfileName) {
+            activeProfileName = normalized
+            profile = AndroidProfile(paths.home, normalized)
+            logs.append("[profile] active profile set to $normalized")
+        }
+    }
+
     /** Spawn Node, accept its private 0600 filesystem socket and supervise the auth handshake. Runs on [work]. */
     private fun launchRuntime() {
+        val currentProfile = AndroidProfile(paths.home, activeProfileName)
+        profile = currentProfile
+        try {
+            currentProfile.ensureInitialized()
+        } catch (exception: IOException) {
+            logs.append("[profile] init failed: ${exception.message}")
+            publish(RuntimeState.Failed(FailureCode.PROFILE_INIT_FAILED, exception.message ?: "profile init failed"))
+            return
+        }
         paths.prepareDirectories()
         hostRunner.clearPid()
         hostRunner.linkTools()
@@ -331,7 +357,7 @@ class DshHostService : Service() {
         hostPid = null
         publish(RuntimeState.Starting)
         val launched = try {
-            hostRunner.launch(hostRunner.spec())
+            hostRunner.launch(hostRunner.spec(activeProfileName))
         } catch (exception: IOException) {
             handshake.clear()
             authHandshake = null

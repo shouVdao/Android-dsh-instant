@@ -27,6 +27,8 @@ export {
 
 export {
   ANDROID_CAPABILITY_LIMITS,
+  ANDROID_HOST_ACTIVATE_EVENT,
+  ANDROID_NETWORK_CHANGED_EVENT,
   ANDROID_NOTIFICATION_CLICKED_EVENT,
   ANDROID_SERVICE_NAME,
   type AndroidCameraApi,
@@ -39,6 +41,11 @@ export {
   type AndroidFilesApi,
   type AndroidHapticStyle,
   type AndroidHapticsApi,
+  type AndroidHostActivateEvent,
+  type AndroidHostSwitchRequest,
+  type AndroidHostsApi,
+  type AndroidHostsSnapshot,
+  type AndroidNetworkChangedEvent,
   type AndroidNotificationCategory,
   type AndroidNotificationClick,
   type AndroidNotificationReceipt,
@@ -47,12 +54,18 @@ export {
   type AndroidPickDocumentOptions,
   type AndroidPickedDirectory,
   type AndroidPickedDocument,
+  type AndroidProfileMode,
   type AndroidQrScanOptions,
   type AndroidQrScanResult,
   type AndroidShareApi,
   type AndroidShareHandler,
   type AndroidSharePayload,
+  type AndroidSshKeyImportRequest,
+  type AndroidSshKeyInfo,
+  type AndroidSshKeysApi,
   type AndroidStagedFile,
+  type AndroidTunnelConnectionState,
+  type AndroidTunnelStateUpdate,
 } from './types.js';
 
 /** Cordis plugin label; mounting this package is a no-op definition marker. */

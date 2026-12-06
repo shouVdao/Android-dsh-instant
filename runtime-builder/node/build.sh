@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible standalone Android arm64-v8a Node.js 24.x builder for dsh-instant.
+# Reproducible standalone Android arm64-v8a Node.js 24.x builder for Android-dsh-instant.
 #
 # Builds a single self-contained PIE ELF executable named `libdsh_node.so`
 # (W^X compliant inside Android nativeLibraryDir, targetSdk >= 35) with:

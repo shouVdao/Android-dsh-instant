@@ -39,7 +39,7 @@
 3. **注册进 `dsh-android-app` bundle**：通过 `cordis.patch.yml` 替换 `sandbox` 行指向 `@dsh-instant/dsh-sandbox-android`。
 
 ### 2.3 上游 PR 清单收口
-将任务 03 与本任务确认的所有 `android` 平台兼容点整理到 `docs/upstream-prs.md`，每条包含：目标包、复现方式、最小改动方案、与当前 `dsh-instant` 内的无 fork 绕过方式。
+将任务 03 与本任务确认的所有 `android` 平台兼容点整理到 `docs/upstream-prs.md`，每条包含：目标包、复现方式、最小改动方案、与当前 `Android-dsh-instant` 内的无 fork 绕过方式。
 
 ## 3. 禁止事项
 - 不得谎报 `enforcement: 'full'` 当实际并未启用内核级隔离。

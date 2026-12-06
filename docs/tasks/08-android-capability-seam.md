@@ -70,7 +70,7 @@ cd android
 
 ### 5.2 真机端到端验收（物理 arm64 真机）
 1. **后台通知闭环**：在手机本机模式发起一轮较长对话，立刻把 App 切到后台；等待回合结束（或触发工具审批），确认系统状态栏弹出通知；点击通知准确切回 App 并定位到对应会话。
-2. **外部系统分享**：在手机系统相册/浏览器选中一张图片和一段文字，通过 Android 系统分享菜单分享给 `dsh-instant`，确认 App 接收并安全落入 `incoming-shares/`，触发 `share.onIncoming` 回调。
+2. **外部系统分享**：在手机系统相册/浏览器选中一张图片和一段文字，通过 Android 系统分享菜单分享给 `Android-dsh-instant`，确认 App 接收并安全落入 `incoming-shares/`，触发 `share.onIncoming` 回调。
 3. **扫码能力**：通过测试插件或调试触发 `ctx.android.camera.scanQr()`，授予相机权限并扫描一个测试二维码，准确返回二维码字符串；再测按返回键取消扫码，确认返回 `USER_CANCELLED` 且释放相机硬件。
 4. **SAF 文件选择**：调用 `files.pickDocument()` 选中手机 `Downloads/` 中一个文本文件，Host 成功读取内容。
 5. **第三方插件可复用性验证**：更新任务 06 的 `plugin-e2e-canary`，增加 `ctx.inject(['android'])` 调用 `haptics.impact()` 与 `notifications.post()`，通过 Plugin Manager 热重载后在真机实测通过——证实**任意第三方插件无需改 APK 即可调用手机原生能力**。

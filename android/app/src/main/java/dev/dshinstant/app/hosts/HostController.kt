@@ -45,7 +45,14 @@ class HostController(
 
     fun hosts(): List<HostEntry> = registry.hosts
 
+    fun findById(id: String): HostEntry? = registry.hosts.firstOrNull { it.id == id }
+
+    fun selectedId(): String? = selectedId
+
     fun selected(): HostEntry? = selectedId?.let { id -> registry.hosts.firstOrNull { it.id == id } }
+
+    /** Render the current registry as canonical `hosts.schema.json` text (never carries secrets). */
+    fun renderJson(): String = HostRegistryCodec.render(registry)
 
     fun load(): Load {
         val text = store.read()
@@ -64,10 +71,40 @@ class HostController(
         }
         registry = parsed
         val wanted = selection.get()
-        selectedId = registry.hosts.firstOrNull { it.id == wanted }?.id
-            ?: registry.hosts.firstOrNull()?.id
-        selection.put(selectedId)
+        selectedId = when {
+            wanted == LOCAL_ENGINE_ID -> null
+            wanted != null -> registry.hosts.firstOrNull { it.id == wanted }?.id
+                ?: registry.hosts.firstOrNull()?.id
+            else -> registry.hosts.firstOrNull()?.id
+        }
+        if (wanted != LOCAL_ENGINE_ID) {
+            selection.put(selectedId)
+        }
         return Load.Ready(registry.hosts, selectedId)
+    }
+
+    /**
+     * Replace the registry from a validated `hosts.schema.json` document synced by
+     * the Node `dsh-android-remote-hosts` plugin (Task 09 §2.3).
+     */
+    @Throws(HostRegistryException::class)
+    fun syncFromJson(rawJson: String, nextSelectedId: String? = null, updateSelection: Boolean = false): HostRegistry {
+        val parsed = HostRegistryCodec.parse(rawJson)
+        val document = parsed.copy(updatedAt = parsed.updatedAt ?: nowIso())
+        store.write(HostRegistryCodec.render(document))
+        registry = document
+        if (updateSelection) {
+            selectedId = when {
+                nextSelectedId == null || nextSelectedId == LOCAL_ENGINE_ID -> null
+                registry.hosts.any { it.id == nextSelectedId } -> nextSelectedId
+                else -> selectedId?.takeIf { id -> registry.hosts.any { it.id == id } }
+            }
+            selection.put(selectedId ?: LOCAL_ENGINE_ID)
+        } else if (selectedId != null && registry.hosts.none { it.id == selectedId }) {
+            selectedId = null
+            selection.put(LOCAL_ENGINE_ID)
+        }
+        return document
     }
 
     /** Adds a direct host, or selects it when the same origin is already stored. */
@@ -106,6 +143,12 @@ class HostController(
         selectedId = id
         selection.put(id)
         return true
+    }
+
+    /** Switch selection explicitly to the local on-device engine so cold starts return there. */
+    fun selectLocal() {
+        selectedId = null
+        selection.put(LOCAL_ENGINE_ID)
     }
 
     /** Forget the selection without touching the stored hosts. */
@@ -147,6 +190,8 @@ class HostController(
     private fun HostEntry.withLastUsedAt(value: String): HostEntry = when (this) {
         is HostEntry.Local -> copy(lastUsedAt = value)
         is HostEntry.Direct -> copy(lastUsedAt = value)
+        is HostEntry.SshTunnel -> copy(lastUsedAt = value)
+        is HostEntry.Custom -> copy(lastUsedAt = value)
     }
 
     /** Reserved loopback slot of the on-device engine (task 01); not a storable direct host. */

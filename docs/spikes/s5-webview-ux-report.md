@@ -113,6 +113,24 @@ pwsh -File scripts/verify-reconnect.ps1 -Mode DeviceHotspotDrop -IUnderstandUpli
 | P2 | 添加主机只有 token 链接，没有"重新登录"入口 | 壳层加"重新登录"= 清该 origin cookie 后回主机列表 |
 | P3 | release 不能用明文 LAN http | 任务09/11 决定：自签证书 + 壳层信任，或 reverse proxy 加 TLS |
 
+### 6.1 任务 10 处理状态（2026-12-06 更新）
+
+任务 10 交付了 `@dsh-instant/dsh-android-ui`（增量 Client 插件）与壳层桥接，
+只覆盖上表中属于"页面内 UI 适配"的部分；安全区、返回栈联动与 44 px 触控区
+已在插件内落地并有单测覆盖（详见 `docs/tasks/10-implementation-notes.md`）。
+真机复测尚未执行，因此下表的"已解决"均指**代码完成、自动化验证通过**。
+
+| 优先级 | 状态 | 说明 |
+| --- | --- | --- |
+| P1 硬断链白屏 | **未解决（壳层/上游）** | 插件运行在断链后的同一页面内，看不到 `/api/remote.mux` 状态，无法自愈；需按建议在壳层加同源周期性探活 + 黄→红指示 + 自动 reload，并由上游补退避重连与快照重拉 |
+| P1 401 空白首页 | **未解决（上游/壳层）** | 需上游给壳层明确信号（登录页 URL 或 `dsh-unauthorized`），壳层再提示"需重新登录"并给一键回主机列表 |
+| P2 鲸鱼挂件遮挡 composer | **未处理（用户插件）** | 插件已提供 `data-dsh-adapt="off"` 退出机制与安全区/键盘 CSS 变量供该类挂件接入，但不隐藏其它插件的 UI；建议在演示 profile 侧调整或让挂件自行上移 |
+| P2 添加主机缺"重新登录"入口 | **未处理（壳层）** | 属壳层主机列表交互，需清该 origin cookie 后回列表 |
+| P3 明文 LAN http | **未处理（任务 09/11）** | 维持 debug-only cleartext、release HTTPS-only 的现状 |
+| 返回手势 | 任务 10 新增插件级接管 | 五级优先级（模态 → 右侧面板 → 左侧抽屉 → 全局面板 → 交还壳层）由 `window.__DSH_ANDROID_BACK__` 返回 `consumed/pass/absent`；原版远程主机无插件时壳层仍走原 `OverlayProbe` + Escape 回退 |
+| 安全区/软键盘 | 任务 10 新增兜底 | 壳层推送 `__DSH_ANDROID_VIEWPORT__`，插件映射为 `--dsh-android-inset-*`、`--dsh-android-ime-height`、`--dsh-android-viewport-height` 并切换 `data-dsh-android-ime`；壳层仍负责 root padding |
+| 触控/横向溢出 | 任务 10 新增 | 菜单/选项 44 px 最小高度、表格与代码块内部横向滚动（`overscroll-behavior-x: contain` 避免误触系统返回）、`data-dsh-adapt="off"` 退出机制 |
+
 ## 7. 截图索引
 
 全部截图位于 `docs/spikes/s5/`（610px 宽压缩版；原始 1220×2712 截图保留在本机 `docs/spikes/`，未入库）：体验 01–24、反向 31–36、多主机 37–39、渲染崩溃 45–47、插件 50–56、断链 `docs/spikes/reconnect/00-04`。

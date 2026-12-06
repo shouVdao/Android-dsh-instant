@@ -1,5 +1,5 @@
 {
-  "name": "dsh-instant",
+  "name": "android-dsh-instant",
   "version": "0.1.0-alpha.0",
   "private": true,
   "description": "DeepSeek Harness on Android: thin Kotlin shell + native Node host, keeping everything-is-a-plugin",
@@ -13,7 +13,7 @@
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
-    "test:tooling": "node --test tooling/check-workflows.test.mjs",
+    "test:tooling": "node --test tooling/check-workflows.test.mjs tooling/verify-release-apk.test.mjs",
     "sync:schemas": "node tooling/sync-schemas.mjs",
     "check:schemas": "node tooling/sync-schemas.mjs --check",
     "check:workflows": "node tooling/check-workflows.mjs",

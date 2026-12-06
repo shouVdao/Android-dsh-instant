@@ -27,6 +27,31 @@ interface CapabilityUiBridge {
 }
 
 /**
+ * Shell-side callbacks invoked when the Node `dsh-android-remote-hosts` plugin
+ * syncs hosts, requests a WebView host switch, updates tunnel state, or toggles
+ * between the full `android` and lean `android-client` profiles (Task 09).
+ */
+interface CapabilityHostShellBridge {
+    fun listHosts(): JSONObject
+    fun syncHosts(registryJson: String, selectedHostId: String?, hasSelection: Boolean)
+    fun switchToHost(
+        hostId: String,
+        origin: String?,
+        url: String?,
+        transportType: String?,
+        loopbackIp: String?,
+    ): Boolean
+    fun notifyTunnelState(
+        hostId: String,
+        state: String,
+        origin: String?,
+        loopbackIp: String?,
+        message: String?,
+    )
+    fun setProfileMode(profileMode: String): String
+}
+
+/**
  * Process-wide capability channel registry.
  *
  * The server runs in the main app process (started from the shell or from the
@@ -40,6 +65,9 @@ object CapabilityRuntime {
 
     @Volatile
     private var uiBridge: CapabilityUiBridge? = null
+
+    @Volatile
+    private var hostShellBridge: CapabilityHostShellBridge? = null
 
     private val lock = Any()
 
@@ -69,6 +97,12 @@ object CapabilityRuntime {
     }
 
     fun uiBridgeOrNull(): CapabilityUiBridge? = uiBridge
+
+    fun attachHostShellBridge(bridge: CapabilityHostShellBridge?) {
+        hostShellBridge = bridge
+    }
+
+    fun hostShellBridgeOrNull(): CapabilityHostShellBridge? = hostShellBridge
 
     /**
      * Returns the UI bridge, launching [CapabilityHostActivity] on demand when
@@ -120,11 +154,27 @@ object CapabilityRuntime {
         server?.publish(CapabilityContract.EVENT_NOTIFICATION_CLICKED, payload)
     }
 
+    fun publishHostActivate(hostId: String) {
+        val payload = JSONObject()
+            .put("hostId", hostId)
+            .put("requestedAt", java.time.Instant.now().toString())
+        server?.publish(CapabilityContract.EVENT_HOST_ACTIVATE, payload)
+    }
+
+    fun publishNetworkChanged(online: Boolean, transport: String? = null) {
+        val payload = JSONObject()
+            .put("online", online)
+            .put("changedAt", java.time.Instant.now().toString())
+        if (!transport.isNullOrEmpty()) payload.put("transport", transport)
+        server?.publish(CapabilityContract.EVENT_NETWORK_CHANGED, payload)
+    }
+
     fun shutdown() {
         synchronized(lock) {
             server?.stop()
             server = null
             uiBridge = null
+            hostShellBridge = null
         }
     }
 

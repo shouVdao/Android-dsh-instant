@@ -1,7 +1,7 @@
 {
   "name": "@dsh-instant/dsh-android-app",
   "version": "0.1.0-alpha.0",
-  "description": "Android application bundle: the dsh-instant profile layer over @deepseek-ai/dsh-base and @deepseek-ai/dsh-web-app.",
+  "description": "Android application bundle: the Android-dsh-instant profile layer over @deepseek-ai/dsh-base and @deepseek-ai/dsh-web-app.",
   "private": false,
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,10 @@
     "@dsh-instant/dsh-android-auth": "workspace:*",
     "@dsh-instant/dsh-android-bridge": "workspace:*",
     "@dsh-instant/dsh-android-notifications": "workspace:*",
+    "@dsh-instant/dsh-android-remote-hosts": "workspace:*",
+    "@dsh-instant/dsh-android-ui": "workspace:*",
     "@dsh-instant/dsh-android-shell": "workspace:*",
+    "@dsh-instant/dsh-remote-transport": "workspace:*",
     "@dsh-instant/dsh-sandbox-android": "workspace:*"
   }
 }

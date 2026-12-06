@@ -239,4 +239,69 @@ describe('createAndroidCapabilityApi', () => {
     expect(bundle.parseNotificationClick({ notificationId: 'seven' })).toBeUndefined();
     expect(bundle.parseNotificationClick(undefined)).toBeUndefined();
   });
+
+  it('proxies hosts and sshKeys capability calls and dispatches host/network events', async () => {
+    const listPromise = bundle.api.hosts!.list();
+    const listReq = await nextRequest();
+    expect(listReq.method).toBe(CAPABILITY_METHODS.hostsList);
+    transport.respond(listReq.id, {
+      registryJson: '{"schemaVersion":1,"hosts":[]}',
+      selectedHostId: null,
+      profileMode: 'android-client',
+    });
+    await expect(listPromise).resolves.toEqual({
+      registryJson: '{"schemaVersion":1,"hosts":[]}',
+      selectedHostId: null,
+      profileMode: 'android-client',
+    });
+
+    const syncPromise = bundle.api.hosts!.sync({
+      registryJson: '{"schemaVersion":1,"hosts":[]}',
+      selectedHostId: 'laptop-1',
+    });
+    const syncReq = await nextRequest();
+    expect(syncReq.method).toBe(CAPABILITY_METHODS.hostsSync);
+    transport.respond(syncReq.id, { ok: true });
+    await expect(syncPromise).resolves.toBeUndefined();
+
+    const switchPromise = bundle.api.hosts!.switchTo({
+      hostId: 'laptop-1',
+      origin: 'http://192.168.1.20:3080',
+      transportType: 'direct',
+    });
+    const switchReq = await nextRequest();
+    expect(switchReq.method).toBe(CAPABILITY_METHODS.hostsSwitchTo);
+    transport.respond(switchReq.id, { switched: true });
+    await expect(switchPromise).resolves.toEqual({ switched: true });
+
+    const importPromise = bundle.api.sshKeys!.importKey({
+      label: 'Work Laptop',
+      privateKeyPem: '-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----',
+    });
+    const importReq = await nextRequest();
+    expect(importReq.method).toBe(CAPABILITY_METHODS.sshKeysImport);
+    transport.respond(importReq.id, {
+      identityRef: 'work-laptop',
+      label: 'Work Laptop',
+      fingerprint: 'SHA256:abc123',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    await expect(importPromise).resolves.toMatchObject({ identityRef: 'work-laptop' });
+
+    const activations: unknown[] = [];
+    bundle.dispatchHostActivate({ hostId: 'tunnel-a', requestedAt: '2026-01-01T00:00:00Z' });
+    const offActivate = bundle.api.hosts!.onActivateRequest((event) => {
+      activations.push(event);
+    });
+    expect(activations).toHaveLength(1);
+    offActivate();
+
+    const netEvents: unknown[] = [];
+    const offNet = bundle.api.hosts!.onNetworkChanged((event) => {
+      netEvents.push(event);
+    });
+    bundle.dispatchNetworkChanged({ online: true, transport: 'wifi', changedAt: '2026-01-01T00:00:01Z' });
+    expect(netEvents).toHaveLength(1);
+    offNet();
+  });
 });

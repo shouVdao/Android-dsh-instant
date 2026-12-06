@@ -1,0 +1,138 @@
+# Standalone lean `android-client` bundle patch (Task 09 §2.4).
+#
+# Unlike the full `android` profile, `android-client` does NOT layer over
+# `@deepseek-ai/dsh-base` or `@deepseek-ai/dsh-web-app`. This single insert is
+# the complete Cordis tree: minimal Web container + authentication + `ctx.android`
+# + `ctx.remoteTransport` + `dsh-android-remote-hosts` + Plugin Manager (so users
+# can install third-party transport plugins such as relay/WebRTC).
+#
+# Deliberately omitted to cut RAM & battery on remote-only phones:
+# - agent-loop, agent, agent-preset-registry, subagent, agent-team
+# - tools, tool-bash, tool-pwsh, tool-fs, tool-fs-search, tool-web, tool-workflow
+# - session-query-sqlite, session, session-persistence-jsonl, session-controller
+# - llm, llm-deepseek, llm-pi-ai, llm-retry, token-meter, compaction-basic
+# - sandbox, sandbox-policy, subprocess, ptc-runtime, office-kit, mcp-manager
+
+- insert:
+    # ── core runtime & plugin management ──────────────────────────────────────
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+
+    - id: hmr
+      name: '@deepseek-ai/dsh-hmr'
+      disabled: !!js "!ctx.get('profileContext')"
+      config:
+        root: []
+
+    - id: typert
+      name: '@deepseek-ai/dsh-typert-registry'
+
+    - id: typert-loader
+      name: '@deepseek-ai/dsh-typert-loader'
+
+    - id: typert-gateway
+      name: '@deepseek-ai/dsh-api-gateway'
+
+    - id: remote-access
+      name: '@deepseek-ai/dsh-api-remote-access'
+
+    - id: plugin-inventory
+      name: '@deepseek-ai/dsh-host-plugin-inventory'
+
+    - id: plugin-manager
+      name: '@deepseek-ai/dsh-plugin-manager'
+      disabled: !!js "!ctx.get('profileContext')"
+
+    # ── minimal web container + loopback auth ─────────────────────────────────
+    - id: web-startup
+      name: '@deepseek-ai/dsh-web-app/startup'
+
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      inject: [webStartup]
+      config:
+        host: '127.0.0.1'
+        port: 0
+        tls: !!js ctx.webStartup.tls
+        compression: gzip
+        compressionLevel: 1
+        compressionThresholdBytes: 1024
+
+    - id: web-runtime
+      name: '@deepseek-ai/dsh-web-app'
+      inject: [webStartup]
+      config:
+        publicUrl: !!js ctx.webStartup.publicUrl
+        openBrowser: false
+        printUrl: false
+        surfaceContext: false
+
+    - id: client-hmr
+      name: '@deepseek-ai/dsh-client-hmr'
+
+    - id: modules
+      name: '@deepseek-ai/dsh-client-modules'
+
+    - id: connection
+      name: '@deepseek-ai/dsh-client-connection'
+      inject: [webStartup]
+      config:
+        trustedHosts: !!js ctx.webStartup.trustedHosts
+
+    # Disabled by `android-auth.patch.yml` overlay when `@dsh-instant/dsh-android-auth`
+    # mounts with the single-use private IPC credential.
+    - id: authentication-token
+      name: '@deepseek-ai/dsh-host-authentication-token'
+
+    - id: api-remotes
+      name: '@deepseek-ai/dsh-api-remotes'
+
+    # ── minimal web UI shell (remote hosts + plugin manager) ──────────────────
+    - id: ui-theme
+      name: '@deepseek-ai/dsh-client-ui-theme'
+
+    - id: locale
+      name: '@deepseek-ai/dsh-client-locale'
+
+    - id: shortcuts
+      name: '@deepseek-ai/dsh-client-shortcuts'
+
+    - id: ui-shortcuts
+      name: '@deepseek-ai/dsh-client-ui-shortcuts'
+
+    - id: ui-layout
+      name: '@deepseek-ai/dsh-client-ui-layout'
+
+    - id: ui-responsive
+      name: '@deepseek-ai/dsh-client-ui-responsive'
+
+    - id: ui-slots
+      name: '@deepseek-ai/dsh-client-ui-slots'
+
+    - id: ui-primitives
+      name: '@deepseek-ai/dsh-client-ui-primitives'
+
+    - id: ui-renderer
+      name: '@deepseek-ai/dsh-client-ui-renderer'
+
+    - id: ui-sidebar
+      name: '@deepseek-ai/dsh-client-ui-sidebar'
+
+    - id: ui-brand-official
+      name: '@deepseek-ai/dsh-client-ui-brand-official'
+
+    - id: ui-plugin-manager
+      name: '@deepseek-ai/dsh-client-ui-plugin-manager'
+
+    # ── Android capability seam + pluggable remote transports ─────────────────
+    - id: dsh-instant-android
+      name: '@dsh-instant/dsh-android'
+
+    - id: dsh-instant-android-bridge
+      name: '@dsh-instant/dsh-android-bridge'
+
+    - id: dsh-instant-remote-transport
+      name: '@dsh-instant/dsh-remote-transport'
+
+    - id: dsh-instant-remote-hosts
+      name: '@dsh-instant/dsh-android-remote-hosts'

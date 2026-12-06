@@ -30,7 +30,12 @@ object ExternalLinkPolicy {
     private const val WEB_SCHEME_HTTP = "http"
     private const val WEB_SCHEME_HTTPS = "https"
 
-    fun decide(url: String, currentOrigin: String?, localOrigin: String? = null): Decision {
+    fun decide(
+        url: String,
+        currentOrigin: String?,
+        localOrigin: String? = null,
+        activeTunnelOrigin: String? = null,
+    ): Decision {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return Decision.Blocked("empty URL")
         if (trimmed.equals("about:blank", ignoreCase = true)) return Decision.InWebView
@@ -57,18 +62,22 @@ object ExternalLinkPolicy {
         }
 
         val current = currentOrigin?.let { runCatching { URI(it) }.getOrNull() }
-        // `127.0.0.1` on the phone is the phone itself, never a user-chosen host; a page must
-        // not be able to probe the device's own services (acceptance case 5.3.2) — with exactly
-        // one exception: the bundled runtime this shell started (task 04 §2.4), and only while
-        // the shell is displaying it (the loading page or the local host's own page).
+        // Loopback isolation (Task 04 §2.4 & Task 09 S8):
+        // - `127.0.0.1:<port>` belongs exclusively to the local engine while viewing it.
+        // - `127.0.1.x:<port>` belongs exclusively to the active tunnel host while viewing it.
+        // Neither may navigate to the other or to any other loopback host/port.
         if (isLoopback(uri.host)) {
             val local = localOrigin?.let { runCatching { URI(it) }.getOrNull() }
             val viewingLocal = current == null || (local != null && sameOrigin(current, local))
-            return if (local != null && viewingLocal && sameOrigin(uri, local)) {
-                Decision.InWebView
-            } else {
-                Decision.Blocked("loopback addresses are not navigable")
+            if (local != null && viewingLocal && sameOrigin(uri, local)) {
+                return Decision.InWebView
             }
+            val tunnel = activeTunnelOrigin?.let { runCatching { URI(it) }.getOrNull() }
+            val viewingTunnel = current != null && tunnel != null && sameOrigin(current, tunnel)
+            if (tunnel != null && viewingTunnel && sameOrigin(uri, tunnel)) {
+                return Decision.InWebView
+            }
+            return Decision.Blocked("loopback addresses are not navigable")
         }
         if (current == null) return Decision.Blocked("no host origin is configured")
         return if (sameOrigin(uri, current)) Decision.InWebView else Decision.Externally(trimmed)

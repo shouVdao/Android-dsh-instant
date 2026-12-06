@@ -1,0 +1,43 @@
+{
+  "name": "@dsh-instant/dsh-android-remote-hosts",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "description": "Built-in Cordis plugin (Host + Client) for managing remote DSH hosts with direct and ssh-tunnel transports over ctx.remoteTransport.",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./dist/client.js",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "dsh": {
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@dsh-instant/android-protocol": "workspace:*",
+    "@dsh-instant/dsh-android": "workspace:*",
+    "@dsh-instant/dsh-remote-transport": "workspace:*",
+    "ssh2": "^1.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ssh2": "^1.15.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

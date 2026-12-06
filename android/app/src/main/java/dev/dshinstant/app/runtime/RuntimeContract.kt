@@ -54,4 +54,7 @@ object RuntimeContract {
 
     /** Key of the backup path inside a [MSG_PROFILE_RECOVERED] bundle; empty when nothing moved. */
     const val EXTRA_PROFILE_BACKUP: String = "profileBackup"
+
+    /** Selected DSH profile name (`android` or `android-client`) passed on start/restart intents. */
+    const val EXTRA_PROFILE: String = "profileName"
 }

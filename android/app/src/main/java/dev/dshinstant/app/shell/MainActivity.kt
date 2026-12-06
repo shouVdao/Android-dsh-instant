@@ -47,17 +47,31 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import dev.dshinstant.app.R
+import dev.dshinstant.app.capability.CapabilityHostShellBridge
 import dev.dshinstant.app.capability.CapabilityRuntime
 import dev.dshinstant.app.hosts.FilesHostStore
 import dev.dshinstant.app.hosts.HostController
 import dev.dshinstant.app.hosts.HostEntry
+import dev.dshinstant.app.hosts.HostRegistryCodec
+import dev.dshinstant.app.runtime.AndroidProfile
 import dev.dshinstant.app.runtime.RuntimeClient
 import dev.dshinstant.app.runtime.RuntimeState
 import dev.dshinstant.app.security.HostAuthHandshake
 import dev.dshinstant.app.security.LoopbackCookieManager
 import dev.dshinstant.app.security.SafeUriPolicy
 import dev.dshinstant.app.ui.HostBarView
+import dev.dshinstant.app.update.ApkVerifier
+import dev.dshinstant.app.update.ReleaseMetadata
+import dev.dshinstant.app.update.UpdateCheckResult
+import dev.dshinstant.app.update.UpdateInstaller
+import dev.dshinstant.app.update.UpdateManager
+import dev.dshinstant.app.update.UpdatePolicy
+import dev.dshinstant.app.update.UpdateVerificationException
+import dev.dshinstant.app.update.VerificationFailureReason
+import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
  * The shell: one WebView pointed at the selected `dsh web` origin, plus a 40dp host bar.
@@ -75,8 +89,21 @@ class MainActivity : Activity() {
     private var web: WebView? = null
     private var currentOrigin: String? = null
 
-    /** The one loopback origin the shell may display: the bundled runtime it started. */
+    /** The one loopback origin the shell may display for the bundled local runtime. */
     private var localOrigin: String? = null
+
+    /** Dedicated `127.0.1.x:<port>` origin for the currently displayed tunnel host (S8). */
+    private var activeTunnelOrigin: String? = null
+
+    /** Live `hostId -> http://127.0.1.x:<port>` origins reported by `dsh-android-remote-hosts`. */
+    private val tunnelOrigins = ConcurrentHashMap<String, String>()
+
+    /** Live `hostId -> state` statuses reported by `dsh-android-remote-hosts`. */
+    private val tunnelStates = ConcurrentHashMap<String, String>()
+
+    /** Tunnel host waiting for the Node host / remote-hosts plugin to finish booting. */
+    @Volatile
+    private var pendingHostActivationId: String? = null
 
     /** Last loopback port allocated by the local runtime, used to purge stale cookies on stop/restart. */
     private var lastLocalPort: Int? = null
@@ -96,6 +123,11 @@ class MainActivity : Activity() {
     /** Mirror of the `:host` service that owns the bundled runtime. */
     private lateinit var runtime: RuntimeClient
 
+    /** GitHub Release self-update checker & SHA-256/signature verifier (Task 11 §2.2). */
+    private val updateManager by lazy { UpdateManager(applicationContext) }
+    private var pendingVerifiedUpdateApk: File? = null
+    private var updateDialog: AlertDialog? = null
+
     /** Asset-backed page shown while the runtime extracts and Node boots (task 04 §2.4). */
     private val bootPage by lazy { BootLoadingPage(this) }
 
@@ -114,13 +146,135 @@ class MainActivity : Activity() {
 
     /** Actions the loading page can trigger through its JavaScript bridge. */
     private val bootBridge = object : BootLoadingPage.Bridge {
-        override fun retry() = runtime.start()
+        override fun retry() = runtime.start(profileMode())
 
         override fun reset() = runtime.reset()
 
         override fun recover() = runtime.recoverProfile()
 
         override fun requestLogs() = runtime.requestLogs()
+    }
+
+    /** Bidirectional host registry & switch bridge for `dsh-android-remote-hosts` (Task 09). */
+    private val hostShellBridge = object : CapabilityHostShellBridge {
+        override fun listHosts(): JSONObject {
+            val pending = pendingHostActivationId
+            if (pending != null) {
+                content.post { CapabilityRuntime.publishHostActivate(pending) }
+            }
+            return JSONObject()
+                .put("registryJson", hosts.renderJson())
+                .put("selectedHostId", hosts.selectedId() ?: JSONObject.NULL)
+                .put("profileMode", profileMode())
+        }
+
+        override fun syncHosts(registryJson: String, selectedHostId: String?, hasSelection: Boolean) {
+            runOnUiThread {
+                runCatching { hosts.syncFromJson(registryJson, selectedHostId, hasSelection) }
+            }
+        }
+
+        override fun switchToHost(
+            hostId: String,
+            origin: String?,
+            url: String?,
+            transportType: String?,
+            loopbackIp: String?,
+        ): Boolean {
+            runOnUiThread {
+                if (hostId == "local" || hostId == HostController.LOCAL_ENGINE_ID) {
+                    pendingHostActivationId = null
+                    openLocalHost()
+                    return@runOnUiThread
+                }
+                val targetUrl = url ?: origin ?: return@runOnUiThread
+                val cleanOrigin = (origin ?: targetUrl.substringBefore('?').substringBefore('#')).trimEnd('/')
+                val isTunnel = transportType != "direct" && (loopbackIp != null || cleanOrigin.startsWith("http://127.0.1."))
+                if (isTunnel) {
+                    val hostPart = runCatching { java.net.URI(cleanOrigin).host }.getOrNull().orEmpty()
+                    if (!HostRegistryCodec.isTunnelLoopbackIp(hostPart)) return@runOnUiThread
+                    tunnelOrigins[hostId] = cleanOrigin
+                    tunnelStates[hostId] = "connected"
+                    activeTunnelOrigin = cleanOrigin
+                } else {
+                    activeTunnelOrigin = null
+                }
+                pendingHostActivationId = null
+                hosts.select(hostId)
+                bootPageVisible = false
+                web?.let { bootPage.detach(it) }
+                navigate(targetUrl)
+            }
+            return true
+        }
+
+        override fun notifyTunnelState(
+            hostId: String,
+            state: String,
+            origin: String?,
+            loopbackIp: String?,
+            message: String?,
+        ) {
+            tunnelStates[hostId] = state
+            if (!origin.isNullOrBlank()) tunnelOrigins[hostId] = origin.trimEnd('/')
+            runOnUiThread {
+                val viewingThis = hosts.selectedId() == hostId
+                when (state) {
+                    "connected" -> {
+                        if (viewingThis && origin != null) {
+                            activeTunnelOrigin = origin.trimEnd('/')
+                            if (pageFailed) {
+                                pageFailed = false
+                                web?.reload()
+                            } else {
+                                bar.render(hostBarName(), deviceOnline)
+                            }
+                        }
+                    }
+                    "reconnecting" -> {
+                        if (viewingThis) {
+                            bar.render(hostBarName(), false)
+                            hosts.findById(hostId)?.let {
+                                toast(getString(R.string.host_tunnel_reconnecting, it.name))
+                            }
+                        }
+                    }
+                    "error" -> {
+                        if (pendingHostActivationId == hostId) pendingHostActivationId = null
+                        if (viewingThis || pendingHostActivationId == null) {
+                            toast(getString(R.string.host_tunnel_failed, message ?: "connection error"))
+                        }
+                        if (viewingThis) bar.render(hostBarName(), false)
+                    }
+                    "disconnected" -> {
+                        tunnelOrigins.remove(hostId)
+                        if (viewingThis) bar.render(hostBarName(), false)
+                    }
+                }
+            }
+        }
+
+        override fun setProfileMode(profileMode: String): String {
+            val normalized = AndroidProfile.normalizeProfileName(profileMode)
+            saveProfileMode(normalized)
+            runOnUiThread {
+                val alive = lastRuntimeState is RuntimeState.Running ||
+                    lastRuntimeState is RuntimeState.Starting ||
+                    lastRuntimeState is RuntimeState.Installing
+                if (alive) {
+                    loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                    localOrigin = null
+                    lastLocalPort = null
+                    activeTunnelOrigin = null
+                    tunnelOrigins.clear()
+                    tunnelStates.clear()
+                    hosts.selectLocal()
+                    showBootPage()
+                    runtime.restart(normalized)
+                }
+            }
+            return normalized
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,17 +323,49 @@ class MainActivity : Activity() {
                 },
             )
         }
-        // Task 08: the capability server lives in this (UI) process; the Node host in
-        // `:host` only dials it. The transparent host activity is launched on demand by
-        // CapabilityRuntime.awaitUiBridge() so it never swallows the Back key while idle.
+        // Task 08 / 09: the capability server lives in this (UI) process; the Node host in
+        // `:host` only dials it. Starting the server never spawns Node.
+        CapabilityRuntime.attachHostShellBridge(hostShellBridge)
         CapabilityRuntime.ensureStarted(applicationContext)
-        // Binding only reads the current state; the start on a cold launch happens below.
-        runtime.connect()
+
+        // Task 09 §2.2: shortcut/intent may request jumping straight to a direct host without
+        // spawning the local Node host.
+        intent?.getStringExtra(EXTRA_HOST_ID)?.let { requestedId ->
+            if (requestedId == "local" || requestedId == HostController.LOCAL_ENGINE_ID) {
+                hosts.selectLocal()
+            } else {
+                hosts.select(requestedId)
+            }
+        }
 
         // Task 04 §5.2: the first frame is a native skeleton, so the window is never blank,
         // and the WebView (the expensive part of a cold start) is created right after it.
         showStartupSplash()
         content.post { openInitialEntry(savedInstanceState) }
+
+        // Task 11 §2.2: clean up stale cached APKs and run optional throttled startup update check.
+        Thread({ updateManager.cleanupStaleUpdates() }, "dsh-update-cleanup").start()
+        content.postDelayed(
+            {
+                if (!isFinishing && !isDestroyed && updateManager.shouldRunStartupCheck()) {
+                    runUpdateCheck(
+                        feedUrl = UpdatePolicy.OFFICIAL_LATEST_JSON_URL,
+                        allowLoopbackHttp = false,
+                        silentIfCurrentOrError = true,
+                    )
+                }
+            },
+            UpdatePolicy.STARTUP_CHECK_DELAY_MS,
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pendingApk = pendingVerifiedUpdateApk
+        if (pendingApk != null && pendingApk.isFile && UpdateInstaller.canRequestPackageInstalls(this)) {
+            pendingVerifiedUpdateApk = null
+            UpdateInstaller.launchSystemInstaller(this, pendingApk)
+        }
     }
 
     /** Open whatever the shell was showing: the restored page or the default entry. */
@@ -210,6 +396,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        CapabilityRuntime.attachHostShellBridge(null)
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         runtime.wipeAuthSession()
@@ -307,26 +494,51 @@ class MainActivity : Activity() {
 
     private fun openSelected() {
         val selected = hosts.selected() ?: return
-        val origin = selected.loadableOrigin
-        if (origin == null) {
-            toast(R.string.host_list_local_unavailable)
-            bar.render(selected.name, deviceOnline)
+        when (selected) {
+            is HostEntry.Direct -> {
+                // Task 09 §2.2 / §5.2.2: Direct hosts open straight in WebView WITHOUT connecting
+                // or launching the local Node runtime (0 `libdsh_node` processes on cold start).
+                hosts.select(selected.id)
+                activeTunnelOrigin = null
+                bootPageVisible = false
+                navigate(selected.origin)
+            }
+            is HostEntry.SshTunnel, is HostEntry.Custom -> activateTunnelHost(selected)
+            is HostEntry.Local -> openLocalHost()
+        }
+    }
+
+    private fun activateTunnelHost(host: HostEntry) {
+        hostListDialog?.dismiss()
+        hosts.select(host.id)
+        val liveOrigin = tunnelOrigins[host.id]
+        if (liveOrigin != null && lastRuntimeState is RuntimeState.Running && tunnelStates[host.id] == "connected") {
+            activeTunnelOrigin = liveOrigin
+            bootPageVisible = false
+            navigate("$liveOrigin/")
             return
         }
-        hosts.select(selected.id)
-        localOrigin = null
-        navigate(origin)
+        pendingHostActivationId = host.id
+        toast(getString(R.string.host_tunnel_connecting, host.name))
+        if (lastRuntimeState is RuntimeState.Running) {
+            CapabilityRuntime.publishHostActivate(host.id)
+        } else {
+            showBootPage()
+            if (!runtime.isBound) runtime.connect()
+            requestNotificationPermission()
+            runtime.start(profileMode())
+        }
     }
 
     private fun navigate(url: String) {
         val view = ensureWebView()
-        currentOrigin = url.substringBefore('?')
+        currentOrigin = url.substringBefore('?').substringBefore('#')
         pageFailed = false
         reloadWhenOnline = false
-        bar.render(hosts.selected()?.name, deviceOnline && !pageFailed)
-        Log.i("DshShell", "navigate: loading ${url.substringBefore('?')} (sameView=${view === web} attached=${view.isAttachedToWindow})")
+        bar.render(hostBarName(), deviceOnline && !pageFailed)
+        Log.i("DshShell", "navigate: loading ${currentOrigin} (sameView=${view === web} attached=${view.isAttachedToWindow})")
         view.loadUrl(url)
-        view.postDelayed({ Log.i("DshShell", "navigate: url after 1.5s = ${view.url?.substringBefore('?')}") }, 1500)
+        view.postDelayed({ Log.i("DshShell", "navigate: url after 1.5s = ${view.url?.substringBefore('?')?.substringBefore('#')}") }, 1500)
     }
 
     // ── Local runtime (task 04) ─────────────────────────────────────────────────────
@@ -340,6 +552,9 @@ class MainActivity : Activity() {
      */
     private fun openLocalHost() {
         hostListDialog?.dismiss()
+        hosts.selectLocal()
+        activeTunnelOrigin = null
+        pendingHostActivationId = null
         val running = localOrigin
         if (running != null && lastRuntimeState is RuntimeState.Running) {
             // The host survived while the user looked at another entry; its login cookie is
@@ -351,7 +566,7 @@ class MainActivity : Activity() {
         showBootPage()
         if (!runtime.isBound) runtime.connect()
         requestNotificationPermission()
-        runtime.start()
+        runtime.start(profileMode())
     }
 
     /**
@@ -423,6 +638,10 @@ class MainActivity : Activity() {
                 lastLocalPort = state.port
                 val session = runtime.authSession
                 Log.i("DshShell", "state running on ${state.host}:${state.port}; sessionPending=${session != null}")
+                val pending = pendingHostActivationId
+                if (pending != null) {
+                    CapabilityRuntime.publishHostActivate(pending)
+                }
                 if (session != null) {
                     onLocalAuthSession(session)
                 } else if (pageFailed && currentOrigin?.startsWith(LOOPBACK_PREFIX) == true) {
@@ -479,7 +698,14 @@ class MainActivity : Activity() {
 
     private val shellClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            return when (val decision = ExternalLinkPolicy.decide(request.url.toString(), currentOrigin, localOrigin)) {
+            return when (
+                val decision = ExternalLinkPolicy.decide(
+                    request.url.toString(),
+                    currentOrigin,
+                    localOrigin,
+                    activeTunnelOrigin,
+                )
+            ) {
                 is ExternalLinkPolicy.Decision.InWebView -> false
                 is ExternalLinkPolicy.Decision.Externally -> {
                     openExternally(decision.url)
@@ -495,6 +721,7 @@ class MainActivity : Activity() {
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             Log.i("DshShell", "page started: ${url?.substringBefore('?')}")
             pageFailed = false
+            lastViewportSignature = null
             bar.render(hostBarName(), deviceOnline)
         }
 
@@ -507,6 +734,9 @@ class MainActivity : Activity() {
                 bootPage.pushState(view, lastRuntimeState)
                 runtime.requestLogs()
             }
+            // A fresh document means the plugin has just installed: re-report the geometry.
+            lastViewportSignature = null
+            pushPageViewport(view)
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -699,19 +929,32 @@ class MainActivity : Activity() {
         }
         if (backProbeInFlight) return
         backProbeInFlight = true
-        view.evaluateJavascript(OverlayProbe.PROBE) { raw ->
-            backProbeInFlight = false
-            if (isFinishing || isDestroyed) return@evaluateJavascript
-            val overlay = OverlayProbe.parse(raw)
-            when (backRouter.press(overlay, view.canGoBack())) {
-                is BackRouter.Step.Escape -> dispatchEscape(view)
-                is BackRouter.Step.CloseDrawer -> view.evaluateJavascript(OverlayProbe.CLOSE_DRAWER, null)
-                is BackRouter.Step.WebBack -> view.goBack()
-                is BackRouter.Step.ConfirmAgain -> toast(
-                    if (hosts.hosts().size > 1) R.string.toast_back_again_hosts else R.string.toast_back_again_exit,
-                )
-                is BackRouter.Step.Leave ->
-                    if (backRouter.leavesToHostList(hosts.hosts().size)) showHostList() else finish()
+        // The Android UI plugin owns the in-page back stack when it is active; it answers
+        // through __DSH_ANDROID_BACK__ and consumes at most one layer per press. Pages
+        // without the plugin (any original host) fall through to the probe below.
+        view.evaluateJavascript(AndroidUiBridge.BACK_PROBE) { pluginRaw ->
+            if (isFinishing || isDestroyed) {
+                backProbeInFlight = false
+                return@evaluateJavascript
+            }
+            if (AndroidUiBridge.consumed(pluginRaw)) {
+                backProbeInFlight = false
+                return@evaluateJavascript
+            }
+            view.evaluateJavascript(OverlayProbe.PROBE) { raw ->
+                backProbeInFlight = false
+                if (isFinishing || isDestroyed) return@evaluateJavascript
+                val overlay = OverlayProbe.parse(raw)
+                when (backRouter.press(overlay, view.canGoBack())) {
+                    is BackRouter.Step.Escape -> dispatchEscape(view)
+                    is BackRouter.Step.CloseDrawer -> view.evaluateJavascript(OverlayProbe.CLOSE_DRAWER, null)
+                    is BackRouter.Step.WebBack -> view.goBack()
+                    is BackRouter.Step.ConfirmAgain -> toast(
+                        if (hosts.hosts().size > 1) R.string.toast_back_again_hosts else R.string.toast_back_again_exit,
+                    )
+                    is BackRouter.Step.Leave ->
+                        if (backRouter.leavesToHostList(hosts.hosts().size)) showHostList() else finish()
+                }
             }
         }
     }
@@ -723,22 +966,102 @@ class MainActivity : Activity() {
         view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0))
     }
 
+    // ── Android UI plugin bridge ────────────────────────────────────────────────────
+
+    private var lastViewportSignature: String? = null
+
+    /**
+     * Pushes the geometry of this view to the page's `@dsh-instant/dsh-android-ui`
+     * sink. The page never reads Android state itself: the shell reports raw system
+     * bar/cutout insets, the IME height and the CSS viewport height converted into
+     * CSS pixels (a WebView maps 1 CSS px to 1 dp), and the plugin turns them into
+     * its own custom properties. Redundant pushes are skipped so an IME animation
+     * does not evaluate a script on every frame.
+     */
+    @Suppress("DEPRECATION")
+    private fun pushPageViewport(view: WebView) {
+        if (view.width <= 0 || view.height <= 0) return
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        fun cssPx(physicalPx: Int): Int = (physicalPx / density).roundToInt()
+        val viewportHeight = cssPx(view.height)
+        var insetTop = 0
+        var insetRight = 0
+        var insetBottom = 0
+        var insetLeft = 0
+        val windowInsets = view.rootWindowInsets
+        if (windowInsets != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = windowInsets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                insetTop = bars.top
+                insetRight = bars.right
+                insetBottom = bars.bottom
+                insetLeft = bars.left
+            } else {
+                run {
+                    insetTop = windowInsets.systemWindowInsetTop
+                    insetRight = windowInsets.systemWindowInsetRight
+                    insetBottom = windowInsets.systemWindowInsetBottom
+                    insetLeft = windowInsets.systemWindowInsetLeft
+                }
+            }
+        }
+        val visibleFrame = android.graphics.Rect()
+        view.getWindowVisibleDisplayFrame(visibleFrame)
+        val imeHeight = maxOf(0, view.rootView.height - visibleFrame.bottom)
+        val signature = "$insetTop/$insetRight/$insetBottom/$insetLeft/$imeHeight/$viewportHeight"
+        if (signature == lastViewportSignature) return
+        lastViewportSignature = signature
+        view.evaluateJavascript(
+            AndroidUiBridge.viewportScript(
+                cssPx(insetTop),
+                cssPx(insetRight),
+                cssPx(insetBottom),
+                cssPx(insetLeft),
+                cssPx(imeHeight),
+                viewportHeight,
+            ),
+            null,
+        )
+    }
+
     // ── Host list UI ────────────────────────────────────────────────────────────────
 
     private fun showHostList() {
         hostListDialog?.dismiss()
         val stored = hosts.hosts()
         val labels = mutableListOf<String>()
-        labels += "${getString(R.string.host_list_local)} · ${getString(R.string.host_list_local_ready)}"
+        val modeBadge = if (profileMode() == AndroidProfile.CLIENT_PROFILE_NAME) {
+            getString(R.string.host_list_local_client_mode)
+        } else {
+            getString(R.string.host_list_local_ready)
+        }
+        val viewingLocal = bootPageVisible || currentOrigin?.startsWith(LOOPBACK_PREFIX) == true
+        labels += buildString {
+            append("${getString(R.string.host_list_local)} · $modeBadge")
+            if (viewingLocal) append("  ·  ${getString(R.string.host_list_current)}")
+        }
         for (host in stored) {
-            labels += if (host.id == hosts.selected()?.id) {
-                "${host.name}  ·  ${getString(R.string.host_list_current)}"
+            val tag = when (host) {
+                is HostEntry.SshTunnel -> " [SSH ${host.loopbackIp}]"
+                is HostEntry.Custom -> " [${host.transportType}]"
+                else -> ""
+            }
+            labels += if (!viewingLocal && host.id == hosts.selected()?.id) {
+                "${host.name}$tag  ·  ${getString(R.string.host_list_current)}"
             } else {
-                host.name
+                "${host.name}$tag"
             }
         }
         if (stored.isEmpty()) {
             labels += getString(R.string.host_list_empty)
+        }
+        val profileToggleRow = labels.size
+        labels += if (profileMode() == AndroidProfile.CLIENT_PROFILE_NAME) {
+            getString(R.string.host_list_switch_profile_full)
+        } else {
+            getString(R.string.host_list_switch_profile_client)
         }
         // 通知被拒时（本机默认如此）通知栏里就没有停止入口，所以宿主活着时列表里也要能重启或停止。
         val hostAlive = lastRuntimeState.let {
@@ -756,19 +1079,54 @@ class MainActivity : Activity() {
         } else {
             -1
         }
+        val updateRow = labels.size
+        labels += getString(R.string.update_menu_row, ApkVerifier.installedVersionName(this))
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.host_list_title)
             .setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)) { _, which ->
                 when {
+                    which == updateRow -> {
+                        hostListDialog?.dismiss()
+                        runUpdateCheck(
+                            feedUrl = UpdatePolicy.OFFICIAL_LATEST_JSON_URL,
+                            allowLoopbackHttp = false,
+                            silentIfCurrentOrError = false,
+                        )
+                    }
+
+                    which == profileToggleRow -> {
+                        hostListDialog?.dismiss()
+                        val nextMode = if (profileMode() == AndroidProfile.CLIENT_PROFILE_NAME) {
+                            AndroidProfile.PROFILE_NAME
+                        } else {
+                            AndroidProfile.CLIENT_PROFILE_NAME
+                        }
+                        saveProfileMode(nextMode)
+                        loopbackCookies.clearLoopbackCookies(lastLocalPort)
+                        localOrigin = null
+                        lastLocalPort = null
+                        activeTunnelOrigin = null
+                        tunnelOrigins.clear()
+                        tunnelStates.clear()
+                        hosts.selectLocal()
+                        showBootPage()
+                        if (!runtime.isBound) runtime.connect()
+                        requestNotificationPermission()
+                        runtime.restart(nextMode)
+                    }
+
                     which == restartRow -> {
                         hostListDialog?.dismiss()
                         Log.i("DshShell", "host list: restart requested")
                         loopbackCookies.clearLoopbackCookies(lastLocalPort)
                         localOrigin = null
                         lastLocalPort = null
+                        activeTunnelOrigin = null
+                        tunnelOrigins.clear()
+                        tunnelStates.clear()
                         showBootPage()
-                        runtime.restart()
+                        runtime.restart(profileMode())
                     }
 
                     which == stopRow -> {
@@ -777,6 +1135,9 @@ class MainActivity : Activity() {
                         loopbackCookies.clearLoopbackCookies(lastLocalPort)
                         localOrigin = null
                         lastLocalPort = null
+                        activeTunnelOrigin = null
+                        tunnelOrigins.clear()
+                        tunnelStates.clear()
                         runtime.stop()
                     }
 
@@ -814,14 +1175,17 @@ class MainActivity : Activity() {
     }
 
     private fun selectHost(host: HostEntry) {
-        if (hosts.select(host.id)) {
-            bar.render(host.name, deviceOnline)
-            val origin = host.loadableOrigin
-            if (origin == null) {
-                toast(R.string.host_list_local_unavailable)
-            } else {
-                navigate(origin)
+        when (host) {
+            is HostEntry.Direct -> {
+                if (hosts.select(host.id)) {
+                    activeTunnelOrigin = null
+                    bootPageVisible = false
+                    bar.render(host.name, deviceOnline)
+                    navigate(host.origin)
+                }
             }
+            is HostEntry.SshTunnel, is HostEntry.Custom -> activateTunnelHost(host)
+            is HostEntry.Local -> openLocalHost()
         }
     }
 
@@ -930,9 +1294,18 @@ class MainActivity : Activity() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            val manager = getSystemService(ConnectivityManager::class.java)
+            val caps = manager?.getNetworkCapabilities(network)
+            val transport = when {
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+                else -> "other"
+            }
+            CapabilityRuntime.publishNetworkChanged(online = true, transport = transport)
             runOnUiThread {
                 deviceOnline = true
-                bar.render(hosts.selected()?.name, !pageFailed)
+                bar.render(hostBarName(), !pageFailed)
                 if (reloadWhenOnline) {
                     reloadWhenOnline = false
                     web?.reload()
@@ -944,9 +1317,10 @@ class MainActivity : Activity() {
             val manager = getSystemService(ConnectivityManager::class.java)
             val stillOnline = manager?.getNetworkCapabilities(manager.activeNetwork)
                 ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            CapabilityRuntime.publishNetworkChanged(online = stillOnline)
             runOnUiThread {
                 deviceOnline = stillOnline
-                bar.render(hosts.selected()?.name, stillOnline && !pageFailed)
+                bar.render(hostBarName(), stillOnline && !pageFailed)
             }
         }
     }
@@ -987,6 +1361,9 @@ class MainActivity : Activity() {
                     insets.systemWindowInsetBottom,
                 )
             }
+            // The content is padded now; report the resulting geometry after the next layout
+            // pass so the page sees the size it actually has.
+            view.post { web?.let { page -> pushPageViewport(page) } }
             insets
         }
         root.requestApplyInsets()
@@ -1042,6 +1419,210 @@ class MainActivity : Activity() {
         bar.requestApplyInsets()
     }
 
+    // ── In-app GitHub Release update check (Task 11 §2.2) ──────────────────────────
+
+    private fun runUpdateCheck(
+        feedUrl: String,
+        allowLoopbackHttp: Boolean,
+        silentIfCurrentOrError: Boolean,
+    ) {
+        if (!silentIfCurrentOrError) {
+            toast(R.string.update_checking)
+        }
+        Thread({
+            val result = updateManager.checkForUpdate(feedUrl, allowLoopbackHttp)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable ->
+                        showUpdateAvailableDialog(result.release, allowLoopbackHttp)
+                    is UpdateCheckResult.UpToDate -> if (!silentIfCurrentOrError) {
+                        showUpdateStatusDialog(
+                            getString(R.string.update_up_to_date, result.currentVersion, result.currentVersionCode),
+                        )
+                    }
+                    is UpdateCheckResult.IncompatibleApi -> if (!silentIfCurrentOrError) {
+                        showUpdateStatusDialog(
+                            getString(
+                                R.string.update_incompatible_api,
+                                result.release.version,
+                                result.release.minAndroidApi,
+                                result.currentApi,
+                            ),
+                        )
+                    }
+                    is UpdateCheckResult.Error -> if (!silentIfCurrentOrError) {
+                        showUpdateStatusDialog(getString(R.string.update_error, result.message))
+                    }
+                }
+            }
+        }, "dsh-update-check").start()
+    }
+
+    private fun showUpdateStatusDialog(message: String) {
+        updateDialog?.dismiss()
+        val toggleLabel = if (updateManager.autoCheckEnabled) {
+            R.string.update_auto_check_on
+        } else {
+            R.string.update_auto_check_off
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_dialog_title)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(toggleLabel) { _, _ ->
+                updateManager.autoCheckEnabled = !updateManager.autoCheckEnabled
+                toast(
+                    if (updateManager.autoCheckEnabled) R.string.update_auto_check_off
+                    else R.string.update_auto_check_on,
+                )
+            }
+            .setNegativeButton(R.string.update_action_test_feed) { _, _ ->
+                showCustomUpdateFeedDialog()
+            }
+            .create()
+        updateDialog = dialog
+        dialog.show()
+    }
+
+    private fun showUpdateAvailableDialog(release: ReleaseMetadata, allowLoopbackHttp: Boolean) {
+        updateDialog?.dismiss()
+        val summary = getString(
+            R.string.update_available_summary,
+            release.version,
+            release.versionCode,
+            release.sha256.take(16),
+            release.releaseNotes.ifBlank { "—" },
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_dialog_title)
+            .setMessage(summary)
+            .setPositiveButton(R.string.update_action_download) { _, _ ->
+                startUpdateDownloadAndVerify(release, allowLoopbackHttp)
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        updateDialog = dialog
+        dialog.show()
+    }
+
+    private fun showCustomUpdateFeedDialog() {
+        val input = EditText(this).apply {
+            hint = getString(R.string.update_test_feed_hint)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_test_feed_title)
+            .setView(container)
+            .setPositiveButton(R.string.update_test_feed_confirm) { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val isLoopback = raw.startsWith("http://127.0.0.1") || raw.startsWith("http://localhost")
+                    runUpdateCheck(
+                        feedUrl = raw,
+                        allowLoopbackHttp = isLoopback,
+                        silentIfCurrentOrError = false,
+                    )
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .create()
+        updateDialog = dialog
+        dialog.show()
+    }
+
+    private fun startUpdateDownloadAndVerify(release: ReleaseMetadata, allowLoopbackHttp: Boolean) {
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        val statusText = TextView(this).apply {
+            text = getString(R.string.update_downloading)
+            setPadding(0, dp(8), 0, 0)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            addView(progressBar)
+            addView(statusText)
+        }
+        updateDialog?.dismiss()
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.update_dialog_title)
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        updateDialog = progressDialog
+        progressDialog.show()
+
+        Thread({
+            try {
+                val verifiedApk = updateManager.downloadAndVerify(release, allowLoopbackHttp) { done, total ->
+                    runOnUiThread {
+                        if (total > 0L) {
+                            val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                            progressBar.isIndeterminate = false
+                            progressBar.progress = pct
+                            statusText.text = getString(R.string.update_download_progress, pct)
+                        }
+                    }
+                }
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!UpdateInstaller.canRequestPackageInstalls(this)) {
+                        pendingVerifiedUpdateApk = verifiedApk
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.update_permission_title)
+                            .setMessage(R.string.update_permission_message)
+                            .setPositiveButton(R.string.update_permission_open) { _, _ ->
+                                UpdateInstaller.openInstallPermissionSettings(this)
+                            }
+                            .setNegativeButton(R.string.action_cancel) { _, _ ->
+                                pendingVerifiedUpdateApk = null
+                            }
+                            .show()
+                    } else {
+                        UpdateInstaller.launchSystemInstaller(this, verifiedApk)
+                    }
+                }
+            } catch (exc: UpdateVerificationException) {
+                val msg = when (exc.reason) {
+                    VerificationFailureReason.SHA256_MISMATCH -> getString(R.string.update_verify_failed_sha)
+                    VerificationFailureReason.SIGNATURE_MISMATCH -> getString(R.string.update_verify_failed_sig)
+                    else -> getString(R.string.update_verify_failed_generic, exc.message ?: exc.reason.name)
+                }
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.update_dialog_title)
+                            .setMessage(msg)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    }
+                }
+            } catch (exc: Exception) {
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    if (!isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.update_dialog_title)
+                            .setMessage(getString(R.string.update_verify_failed_generic, exc.message ?: "unknown error"))
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    }
+                }
+            }
+        }, "dsh-update-download").start()
+    }
+
     // ── Small helpers ───────────────────────────────────────────────────────────────
 
     private fun preferencesSelection(): HostController.Selection {
@@ -1068,6 +1649,16 @@ class MainActivity : Activity() {
             hosts.selected()?.name
         }
 
+    private fun profileMode(): String {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        return AndroidProfile.normalizeProfileName(prefs.getString(KEY_PROFILE_MODE, AndroidProfile.PROFILE_NAME))
+    }
+
+    private fun saveProfileMode(mode: String) {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        prefs.edit().putString(KEY_PROFILE_MODE, AndroidProfile.normalizeProfileName(mode)).apply()
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private companion object {
@@ -1078,6 +1669,8 @@ class MainActivity : Activity() {
         const val LOOPBACK_PREFIX = "http://127.0.0.1:"
         const val PREFS = "shell"
         const val KEY_SELECTED_HOST = "selectedHostId"
+        const val KEY_PROFILE_MODE = "profileMode"
+        const val EXTRA_HOST_ID = "dev.dshinstant.app.extra.HOST_ID"
         const val STATE_ORIGIN = "origin"
     }
 }

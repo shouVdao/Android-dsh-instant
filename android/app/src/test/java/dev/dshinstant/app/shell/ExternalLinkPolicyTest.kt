@@ -100,4 +100,31 @@ class ExternalLinkPolicyTest {
         val decision = decide("http://127.0.0.1:41991/", currentOrigin = "http://127.0.0.1:41991", localOrigin = null)
         assertTrue("loopback must stay blocked, got $decision", decision is ExternalLinkPolicy.Decision.Blocked)
     }
+
+    @Test
+    fun isolatedTunnelLoopbackOriginAllowsOnlyItsOwnOrigin() {
+        val local = "http://127.0.0.1:41991"
+        val tunnelA = "http://127.0.1.10:42001"
+        val tunnelB = "http://127.0.1.11:42002"
+
+        // Same tunnel origin stays inside WebView.
+        assertEquals(
+            ExternalLinkPolicy.Decision.InWebView,
+            ExternalLinkPolicy.decide("$tunnelA/session/1", currentOrigin = tunnelA, localOrigin = local, activeTunnelOrigin = tunnelA),
+        )
+        // Tunnel A cannot reach Tunnel B or Local Engine 127.0.0.1.
+        assertTrue(
+            ExternalLinkPolicy.decide("$tunnelB/", currentOrigin = tunnelA, localOrigin = local, activeTunnelOrigin = tunnelA)
+                is ExternalLinkPolicy.Decision.Blocked,
+        )
+        assertTrue(
+            ExternalLinkPolicy.decide("$local/", currentOrigin = tunnelA, localOrigin = local, activeTunnelOrigin = tunnelA)
+                is ExternalLinkPolicy.Decision.Blocked,
+        )
+        // Direct remote host cannot probe Tunnel A.
+        assertTrue(
+            ExternalLinkPolicy.decide("$tunnelA/", currentOrigin = origin, localOrigin = local, activeTunnelOrigin = tunnelA)
+                is ExternalLinkPolicy.Decision.Blocked,
+        )
+    }
 }

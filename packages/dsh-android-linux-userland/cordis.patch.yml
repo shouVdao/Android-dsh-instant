@@ -1,0 +1,14 @@
+# Optional Linux userland plugin (@dsh-instant/dsh-android-linux-userland).
+#
+# Installing and enabling this plugin disables the default lightweight
+# bash-sandbox executor and registers the Linux userland ctx.shell provider.
+# Until the rootfs is downloaded and verified, commands transparently fall
+# back to the lightweight static bash path; disabling or uninstalling this
+# plugin automatically restores bash-sandbox.
+- id: bash-sandbox
+  name: '@deepseek-ai/dsh-bash-sandbox'
+  disabled: true
+
+- insert:
+    - id: dsh-instant-linux-userland
+      name: '@dsh-instant/dsh-android-linux-userland'

@@ -52,14 +52,20 @@ internal class DshProcess(
     )
 
     /** Build the argument vector and environment for a cold start. */
-    fun spec(): Spec {
+    fun spec(profileName: String = AndroidProfile.PROFILE_NAME): Spec {
+        val normalizedProfile = AndroidProfile.normalizeProfileName(profileName)
+        val heapMb = if (normalizedProfile == AndroidProfile.CLIENT_PROFILE_NAME) {
+            CLIENT_MAX_OLD_SPACE_MB
+        } else {
+            MAX_OLD_SPACE_MB
+        }
         val current = paths.current
         val bootstrap = File(current, "android/host-bootstrap.mjs")
         val preload = File(current, "android/preload.mjs")
         val command = listOf(
             File(paths.envBin, "node").absolutePath,
             "--expose-internals",
-            "--max-old-space-size=${MAX_OLD_SPACE_MB}",
+            "--max-old-space-size=$heapMb",
             "--import",
             preload.absolutePath,
             bootstrap.absolutePath,
@@ -68,7 +74,7 @@ internal class DshProcess(
             "--socket-kind",
             "filesystem",
             "--profile",
-            "android",
+            normalizedProfile,
             "--host",
             "127.0.0.1",
             "--port",
@@ -250,8 +256,11 @@ internal class DshProcess(
     }
 
     private companion object {
-        /** Heap cap for the host, well under the 4 GB a 64-bit app can address but enough for the CLI. */
+        /** Heap cap for the full `android` host. */
         const val MAX_OLD_SPACE_MB = 320
+
+        /** Smaller heap cap for the lean `android-client` remote/tunnel profile (Task 09 §2.4). */
+        const val CLIENT_MAX_OLD_SPACE_MB = 160
 
         /** How long a cold start may take before the shell declares the handshake failed. */
         const val READY_DEADLINE_MS = 240_000L

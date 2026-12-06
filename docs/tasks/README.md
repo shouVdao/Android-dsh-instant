@@ -1,4 +1,4 @@
-# dsh-instant 面向 Agent 的任务拆解总览
+# Android-dsh-instant 面向 Agent 的任务拆解总览
 
 > 架构总纲见 [`docs/architecture-direction.md`](../architecture-direction.md)。
 > 本文档定义全部 **11 个开发任务** 的先后顺序、并行轨道、依赖关系、复杂度评估与推荐模型档位。每个任务对应一份自包含的 `.md` 规范，末尾附有严格、完整的验收步骤。

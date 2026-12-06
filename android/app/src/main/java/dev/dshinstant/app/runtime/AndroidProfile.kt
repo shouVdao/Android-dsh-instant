@@ -30,9 +30,15 @@ import java.io.IOException
  *
  * @param home the host's private `$DSH_HOME` directory (`RuntimePaths.home`).
  */
-internal class AndroidProfile(private val home: File) {
+internal class AndroidProfile(
+    private val home: File,
+    val profileName: String = PROFILE_NAME,
+) {
     /** The profile directory the host boots from. */
-    val directory: File = File(home, "profiles/$PROFILE_NAME")
+    val directory: File = File(home, "profiles/${normalizeProfileName(profileName)}")
+
+    /** Default bundles for this profile (`android` full stack vs `android-client` lean remote stack). */
+    val defaultBundles: List<String> = defaultBundlesFor(profileName)
 
     /** The layer the user (or Plugin Manager) edits; the file recovery backs up. */
     val patchPath: File = File(directory, PATCH_FILENAME)
@@ -68,7 +74,7 @@ internal class AndroidProfile(private val home: File) {
         }
         val created = ArrayList<String>(3)
         if (!manifestPath.exists()) {
-            writeText(manifestPath, manifestJson(DEFAULT_BUNDLES))
+            writeText(manifestPath, manifestJson(defaultBundles, profileName))
             created.add("package.json")
         }
         if (!patchPath.exists()) {
@@ -123,7 +129,7 @@ internal class AndroidProfile(private val home: File) {
             writeText(patchPath, PATCH_TEMPLATE)
         }
         if (manifestPath.isFile) {
-            rewriteBundleList(manifestPath, DEFAULT_BUNDLES)
+            rewriteBundleList(manifestPath, defaultBundles)
         }
         return Recovery(backup, directory)
     }
@@ -168,22 +174,36 @@ internal class AndroidProfile(private val home: File) {
     }
 
     companion object {
-        /** Profile name the host is launched with. */
+        /** Profile name the full Android host is launched with. */
         const val PROFILE_NAME = "android"
+
+        /** Lean profile name for remote-only / SSH-tunnel phones (no Agent loop, tools, SQLite, or LLMs). */
+        const val CLIENT_PROFILE_NAME = "android-client"
 
         /** User patch layer filename, shared with every profile. */
         const val PATCH_FILENAME = "cordis.patch.yml"
 
         /**
-         * Bundle stack in load order. `dsh.profile.bundles` is explicit: nothing
-         * injects base or web-app implicitly, and the Android bundle is last so
-         * its rows override the web defaults.
+         * Bundle stack in load order for the full `android` profile.
          */
         val DEFAULT_BUNDLES: List<String> = listOf(
             "@deepseek-ai/dsh-base",
             "@deepseek-ai/dsh-web-app",
             "@dsh-instant/dsh-android-app",
         )
+
+        /**
+         * Standalone lean bundle stack for `android-client` (Task 09 §2.4).
+         */
+        val CLIENT_BUNDLES: List<String> = listOf(
+            "@dsh-instant/dsh-android-client",
+        )
+
+        fun normalizeProfileName(raw: String?): String =
+            if (raw == CLIENT_PROFILE_NAME) CLIENT_PROFILE_NAME else PROFILE_NAME
+
+        fun defaultBundlesFor(profileName: String): List<String> =
+            if (normalizeProfileName(profileName) == CLIENT_PROFILE_NAME) CLIENT_BUNDLES else DEFAULT_BUNDLES
 
         /**
          * Empty user patch layer, byte-identical to upstream
@@ -216,10 +236,11 @@ internal class AndroidProfile(private val home: File) {
          * @param bundles ordered bundle list for `dsh.profile.bundles`.
          * @returns the JSON text to write.
          */
-        fun manifestJson(bundles: List<String>): String {
+        fun manifestJson(bundles: List<String>, profileName: String = PROFILE_NAME): String {
+            val normalized = normalizeProfileName(profileName)
             val builder = StringBuilder()
             builder.append("{\n")
-            builder.append("  \"name\": \"dsh-profile-$PROFILE_NAME\",\n")
+            builder.append("  \"name\": \"dsh-profile-$normalized\",\n")
             builder.append("  \"private\": true,\n")
             builder.append("  \"dependencies\": {},\n")
             builder.append("  \"dsh\": {\n")

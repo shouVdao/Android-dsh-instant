@@ -120,4 +120,54 @@ class HostRegistryCodecTest {
             )
         }
     }
+
+    @Test
+    fun sshTunnelAndCustomHostsRoundTripAndEnforceUniqueLoopbackIp() {
+        val tunnelA = HostEntry.SshTunnel(
+            id = "ssh-workstation-a",
+            name = "Workstation A",
+            loopbackIp = "127.0.1.10",
+            remoteOrigin = "http://127.0.0.1:3081",
+            transport = SshTransportConfig(
+                sshHost = "192.168.1.50",
+                sshPort = 22,
+                sshUser = "alice",
+                remotePort = 3081,
+                identityRef = "workstation-key",
+                localPort = 41081,
+            ),
+            lastUsedAt = "2026-12-06T01:00:00Z",
+        )
+        val custom = HostEntry.Custom(
+            id = "relay-laptop",
+            name = "Relay Laptop",
+            transportType = "relay",
+            loopbackIp = "127.0.1.11",
+            transport = mapOf("room" to "abc", "retries" to 3, "tls" to true),
+        )
+        val rendered = HostRegistryCodec.render(HostRegistry(listOf(tunnelA, custom)))
+        val parsed = HostRegistryCodec.parse(rendered)
+        assertEquals(2, parsed.hosts.size)
+        assertEquals(tunnelA, parsed.hosts[0])
+        assertTrue(parsed.hosts[1] is HostEntry.Custom)
+
+        // Duplicate 127.0.1.x IP across two tunnel hosts is rejected.
+        assertThrows(HostRegistryException::class.java) {
+            HostRegistryCodec.parse(
+                """{"schemaVersion":1,"hosts":[
+                    {"id":"ssh-a","name":"A","kind":"remote","transportType":"ssh-tunnel","loopbackIp":"127.0.1.5","remoteOrigin":"http://127.0.0.1:3081","transport":{"sshHost":"10.0.0.2","sshPort":22,"sshUser":"alice","remotePort":3081}},
+                    {"id":"ssh-b","name":"B","kind":"remote","transportType":"ssh-tunnel","loopbackIp":"127.0.1.5","remoteOrigin":"http://127.0.0.1:3082","transport":{"sshHost":"10.0.0.2","sshPort":22,"sshUser":"alice","remotePort":3082}}
+                ]}""",
+            )
+        }
+
+        // 127.0.0.1 is forbidden as a tunnel loopbackIp.
+        assertThrows(HostRegistryException::class.java) {
+            HostRegistryCodec.parse(
+                """{"schemaVersion":1,"hosts":[
+                    {"id":"ssh-a","name":"A","kind":"remote","transportType":"ssh-tunnel","loopbackIp":"127.0.0.1","remoteOrigin":"http://127.0.0.1:3081","transport":{"sshHost":"10.0.0.2","sshPort":22,"sshUser":"alice","remotePort":3081}}
+                ]}""",
+            )
+        }
+    }
 }

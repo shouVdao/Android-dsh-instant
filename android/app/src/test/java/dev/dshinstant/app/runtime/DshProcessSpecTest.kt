@@ -80,6 +80,16 @@ class DshProcessSpecTest {
         assertFalse(environment.containsKey("NODE_OPTIONS"))
     }
 
+    @Test
+    fun buildsLeanClientProfileArgumentVectorWithSmallerHeap() {
+        val spec = process.spec(AndroidProfile.CLIENT_PROFILE_NAME)
+        val command = spec.command
+
+        assertEquals(listOf("--expose-internals", "--max-old-space-size=160"), command.subList(1, 3))
+        val arguments = command.drop(6)
+        assertTrue("--profile android-client" in joinPair(arguments, "--profile"))
+    }
+
     /** Rebuild `--flag value` out of an argv tail so assertions can name the pair. */
     private fun joinPair(arguments: List<String>, flag: String): String {
         val index = arguments.indexOf(flag)

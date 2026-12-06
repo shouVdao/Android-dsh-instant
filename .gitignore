@@ -19,12 +19,15 @@ Thumbs.db
 android/.gradle/
 android/.kotlin/
 android/local.properties
+android/key.properties
 android/captures/
 android/app/build/
 android/build/
 android/**/build/
 *.apk
 *.aab
+*.jks
+*.keystore
 !android/gradle/wrapper/gradle-wrapper.jar
 
 # --- Build outputs of the packaged runtime (produced by later tasks) ---

@@ -38,6 +38,15 @@ export const CAPABILITY_METHODS = {
   clipboardWriteText: 'clipboard.writeText',
   hapticsImpact: 'haptics.impact',
   deviceInfo: 'device.info',
+  hostsList: 'hosts.list',
+  hostsSync: 'hosts.sync',
+  hostsSwitchTo: 'hosts.switchTo',
+  hostsNotifyTunnelState: 'hosts.notifyTunnelState',
+  hostsSetProfileMode: 'hosts.setProfileMode',
+  sshKeysList: 'sshKeys.list',
+  sshKeysImport: 'sshKeys.importKey',
+  sshKeysRead: 'sshKeys.readPrivateKey',
+  sshKeysDelete: 'sshKeys.deleteKey',
 } as const;
 
 export type CapabilityMethod = (typeof CAPABILITY_METHODS)[keyof typeof CAPABILITY_METHODS];
@@ -46,6 +55,8 @@ export type CapabilityMethod = (typeof CAPABILITY_METHODS)[keyof typeof CAPABILI
 export const CAPABILITY_EVENTS = {
   notificationClicked: 'notification.clicked',
   shareReceived: 'share.received',
+  hostActivate: 'host.activate',
+  networkChanged: 'network.changed',
 } as const;
 
 export type CapabilityEventName = (typeof CAPABILITY_EVENTS)[keyof typeof CAPABILITY_EVENTS];

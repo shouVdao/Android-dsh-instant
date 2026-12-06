@@ -28,5 +28,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "dsh-instant"
+rootProject.name = "android-dsh-instant"
 include(":app")

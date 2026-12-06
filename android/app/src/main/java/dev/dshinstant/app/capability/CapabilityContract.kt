@@ -55,10 +55,21 @@ internal object CapabilityContract {
     const val METHOD_CLIPBOARD_WRITE = "clipboard.writeText"
     const val METHOD_HAPTICS_IMPACT = "haptics.impact"
     const val METHOD_DEVICE_INFO = "device.info"
+    const val METHOD_HOSTS_LIST = "hosts.list"
+    const val METHOD_HOSTS_SYNC = "hosts.sync"
+    const val METHOD_HOSTS_SWITCH_TO = "hosts.switchTo"
+    const val METHOD_HOSTS_NOTIFY_TUNNEL_STATE = "hosts.notifyTunnelState"
+    const val METHOD_HOSTS_SET_PROFILE_MODE = "hosts.setProfileMode"
+    const val METHOD_SSH_KEYS_LIST = "sshKeys.list"
+    const val METHOD_SSH_KEYS_IMPORT = "sshKeys.importKey"
+    const val METHOD_SSH_KEYS_READ = "sshKeys.readPrivateKey"
+    const val METHOD_SSH_KEYS_DELETE = "sshKeys.deleteKey"
 
     /* -------------------------------- events ------------------------------- */
     const val EVENT_NOTIFICATION_CLICKED = "notification.clicked"
     const val EVENT_SHARE_RECEIVED = "share.received"
+    const val EVENT_HOST_ACTIVATE = "host.activate"
+    const val EVENT_NETWORK_CHANGED = "network.changed"
 
     /* ------------------------------ error codes ---------------------------- */
     const val ERROR_PERMISSION_DENIED = "PERMISSION_DENIED"

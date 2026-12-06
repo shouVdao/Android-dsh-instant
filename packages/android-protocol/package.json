@@ -3,7 +3,7 @@
   "version": "0.1.0-alpha.0",
   "private": true,
   "type": "module",
-  "description": "Shared contracts for dsh-instant: host handshake, capability IPC and host registry JSON Schemas.",
+  "description": "Shared contracts for Android-dsh-instant: host handshake, capability IPC and host registry JSON Schemas.",
   "license": "UNLICENSED",
   "exports": {
     ".": {

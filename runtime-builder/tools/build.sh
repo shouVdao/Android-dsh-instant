@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible static arm64-v8a shell toolchain builder for dsh-instant:
+# Reproducible static arm64-v8a shell toolchain builder for Android-dsh-instant:
 #   - libdsh_bash.so    (static GNU bash)
 #   - libdsh_busybox.so (static trimmed busybox)
 #   - libdsh_rg.so      (static ripgrep)

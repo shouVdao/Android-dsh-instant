@@ -139,10 +139,10 @@ class RuntimeClient(context: Context) {
         service = null
     }
 
-    /** Start (or resume) the host through the foreground service. */
-    fun start() {
+    /** Start (or resume) the host through the foreground service with the requested profile. */
+    fun start(profileName: String = AndroidProfile.PROFILE_NAME) {
         connect()
-        dispatch(RuntimeContract.ACTION_START)
+        dispatch(RuntimeContract.ACTION_START, profileName)
     }
 
     /** Ask the service to stop the host gracefully. */
@@ -152,10 +152,10 @@ class RuntimeClient(context: Context) {
     }
 
     /** Ask the service to restart the host with a fresh ephemeral port and fresh credential. */
-    fun restart() {
+    fun restart(profileName: String = AndroidProfile.PROFILE_NAME) {
         connect()
         wipeAuthSession()
-        dispatch(RuntimeContract.ACTION_RESTART)
+        dispatch(RuntimeContract.ACTION_RESTART, profileName)
     }
 
     /** Ask the service to stop the host and delete the installed tree. */
@@ -258,8 +258,12 @@ class RuntimeClient(context: Context) {
     }
 
     /** Deliver a service intent, translating a background-start refusal into a visible failure. */
-    private fun dispatch(action: String) {
-        val intent = Intent(appContext, DshHostService::class.java).setAction(action)
+    private fun dispatch(action: String, profileName: String? = null) {
+        val intent = Intent(appContext, DshHostService::class.java).setAction(action).apply {
+            if (profileName != null) {
+                putExtra(RuntimeContract.EXTRA_PROFILE, AndroidProfile.normalizeProfileName(profileName))
+            }
+        }
         try {
             appContext.startForegroundService(intent)
             android.util.Log.i("DshShell", "dispatch $action accepted")

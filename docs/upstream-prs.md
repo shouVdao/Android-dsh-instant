@@ -89,3 +89,16 @@ Environment isolation note (no upstream change): `packages/subprocess/subprocess
 `/KEY|PASSWORD|SECRET|TOKEN/i` name, which is exactly the credential boundary the sandbox
 provider needs; `dsh-android-shell` additionally `unset`s `DSH_ANDROID_SESSION` in its
 `BASH_ENV` in case the host ever exports it.
+
+---
+
+## Task 11 additions: Optional Linux userland & zero-fork audit (2026-12-06)
+
+- **`@dsh-instant/dsh-android-linux-userland`** uses the standard Cordis `ctx.shell` seam
+  and bundle patch (`cordis.patch.yml` disables `bash-sandbox` while the optional plugin is
+  enabled, and restores it automatically on disable/uninstall). No upstream fork or runtime
+  source modification is required.
+- **Zero-fork audit**: Verified across the entire repository (`packages/`, `runtime-builder/`,
+  `android/`, `tooling/`, `examples/`): zero copied or forked upstream `@deepseek-ai/*`
+  source files; the packaged runtime installs unmodified published `@deepseek-ai/dsh@0.2.3-alpha.3`
+  tarballs pinned in `runtime-builder/dsh/lock.json`.

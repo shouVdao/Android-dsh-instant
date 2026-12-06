@@ -1,0 +1,91 @@
+# Task 10 — Android profile dump-config evidence
+
+Recorded: 2026-12-06 (local)
+Host: Windows, node v26.9.0
+Composed by: @deepseek-ai/dsh 0.2.3-alpha.3 (the staged runtime built by runtime-builder/pack-dsh.mjs)
+
+## Command (run from the repo root)
+
+```powershell
+$env:DSH_HOME = (Resolve-Path 'runtime-builder\.work\dumphome').Path
+node runtime-builder\.work\arm64-v8a\stage\node_modules\@deepseek-ai\dsh\lib\bin.js --profile android --dump-config `
+  | Out-File -Encoding utf8 runtime-builder\.work\dump-android-ui.yml
+node runtime-builder\.work\check-task10.mjs runtime-builder\.work\dump-android-ui.yml
+```
+
+The `dumphome` profile lists the same three bundles as the device profile:
+
+```json
+"bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-instant/dsh-android-app"]
+```
+
+## Result
+
+```
+exit code 0
+{
+  "rows": 231,
+  "anonymousRows": 0,
+  "duplicateTopLevelIds": [],
+  "missingNames": [],
+  "officeKitDisabled": true,
+  "sessionQuerySqlite": { "openAt": "first-search", "path": "':memory:'" },
+  "webserver": { "host": "127.0.0.1", "port": "0" },
+  "webRuntime": { "openBrowser": "false", "printUrl": "false" },
+  "directoryPickerDisabled": true,
+  "hmrRootEmpty": true,
+  "androidUiRow": "'@dsh-instant/dsh-android-ui'",
+  "androidRows": [
+    "dsh-instant-directory-picker-browse",
+    "dsh-instant-ui-directory-picker-browse",
+    "dsh-instant-sandbox-android",
+    "dsh-instant-android-shell",
+    "dsh-instant-android",
+    "dsh-instant-android-bridge",
+    "dsh-instant-android-notifications",
+    "dsh-instant-remote-transport",
+    "dsh-instant-remote-hosts",
+    "dsh-instant-android-ui"
+  ]
+}
+
+OK: all structural checks passed
+```
+
+`check-task10.mjs` is `dumpcheck.mjs` with the two task-06 snapshot assertions
+replaced by durable invariants: task 06 pinned `androidRows.length === 7` and
+"no task 09/10 rows", which task 09 and this task deliberately invalidate. Every
+other check is unchanged (no duplicate top-level ids, no anonymous rows, every
+row has a name, `office-kit` disabled, sqlite `openAt: first-search`,
+`webserver` on `127.0.0.1:0`, `web-runtime` without browser/url output, the
+directory picker swapped out, `hmr.root: []`), plus the new row assertion.
+
+## The mounted row
+
+```yaml
+# == @dsh-instant/dsh-android-app
+…
+- id: dsh-instant-remote-hosts
+  name: '@dsh-instant/dsh-android-remote-hosts'
+- id: dsh-instant-android-ui
+  name: '@dsh-instant/dsh-android-ui'
+```
+
+The composition proves three things the package tests cannot: the YAML row
+parses, the package resolves from the runtime tree, and the `dsh.client` halves
+are discovered by the modules node (`window.__DSH_BOOT__` roster) rather than
+starting a host service. Bundles are applied in order, so the row lands after
+every task 07–09 Android row.
+
+## Note on line endings
+
+`Out-File`/`>` in PowerShell writes CRLF. The dump parsers match `- id: …$`, so a
+CRLF dump must be normalized before checking:
+
+```powershell
+$path = Resolve-Path 'runtime-builder\.work\dump-android-ui.yml'
+[IO.File]::WriteAllText($path, ([IO.File]::ReadAllText($path) -replace "`r`n", "`n"))
+```
+
+Task 06's `dumpcheck.mjs` has the same requirement (its `rows: 0` symptom means
+the file was still CRLF).

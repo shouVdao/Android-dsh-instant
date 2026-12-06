@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 任务 11：GitHub Release 自更新调起系统安装器（绝不静默安装）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -108,6 +110,13 @@
                 <action android:name="dev.dshinstant.app.NOTIFICATION_CLICK" />
             </intent-filter>
         </receiver>
+
+        <!-- 任务 11：只读 FileProvider，严格限定于私有缓存 updates/*.apk，配合 ACTION_INSTALL_PACKAGE 临时读授权。 -->
+        <provider
+            android:name=".update.UpdateFileProvider"
+            android:authorities="${applicationId}.update.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

@@ -206,4 +206,21 @@ class AndroidProfileTest {
         assertFalse(profile.manifestPath.exists())
         assertEquals(AndroidProfile.PATCH_TEMPLATE, profile.patchPath.readText())
     }
+
+    @Test
+    fun createsLeanAndroidClientProfileWithoutBaseOrWebAppBundles() {
+        home = temporary.newFolder("files-client")
+        val clientProfile = AndroidProfile(home, AndroidProfile.CLIENT_PROFILE_NAME)
+
+        clientProfile.ensureInitialized()
+
+        assertEquals(File(home, "profiles/android-client"), clientProfile.directory)
+        val manifest = JSONObject(clientProfile.manifestPath.readText())
+        assertEquals("dsh-profile-android-client", manifest.getString("name"))
+        val bundles = manifest.getJSONObject("dsh").getJSONObject("profile").getJSONArray("bundles")
+        assertEquals(
+            listOf("@dsh-instant/dsh-android-client"),
+            (0 until bundles.length()).map(bundles::getString),
+        )
+    }
 }

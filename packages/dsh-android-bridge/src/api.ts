@@ -16,16 +16,24 @@ import {
   type AndroidCapabilityApi,
   type AndroidDeviceInfo,
   type AndroidHapticStyle,
+  type AndroidHostActivateEvent,
+  type AndroidHostSwitchRequest,
+  type AndroidHostsSnapshot,
+  type AndroidNetworkChangedEvent,
   type AndroidNotificationClick,
   type AndroidNotificationReceipt,
   type AndroidNotificationRequest,
   type AndroidPickedDirectory,
   type AndroidPickedDocument,
+  type AndroidProfileMode,
   type AndroidQrScanOptions,
   type AndroidQrScanResult,
   type AndroidShareHandler,
   type AndroidSharePayload,
+  type AndroidSshKeyImportRequest,
+  type AndroidSshKeyInfo,
   type AndroidStagedFile,
+  type AndroidTunnelStateUpdate,
 } from '@dsh-instant/dsh-android';
 
 import { CAPABILITY_METHODS } from './frames.js';
@@ -49,6 +57,10 @@ export interface CapabilityApiBundle {
   dispatchShare(payload: JsonValue | undefined): void;
   /** Feed a `notification.clicked` payload; returns a valid click or `undefined`. */
   parseNotificationClick(payload: JsonValue | undefined): AndroidNotificationClick | undefined;
+  /** Feed a `host.activate` payload; returns the parsed event and notifies listeners. */
+  dispatchHostActivate(payload: JsonValue | undefined): AndroidHostActivateEvent | undefined;
+  /** Feed a `network.changed` payload; returns the parsed event and notifies listeners. */
+  dispatchNetworkChanged(payload: JsonValue | undefined): AndroidNetworkChangedEvent | undefined;
 }
 
 export interface CapabilityApiOptions {
@@ -66,6 +78,9 @@ export function createAndroidCapabilityApi(
 
   const shareHandlers = new Set<AndroidShareHandler>();
   let shareBacklog: AndroidSharePayload[] = [];
+  const hostActivateHandlers = new Set<(event: AndroidHostActivateEvent) => void | Promise<void>>();
+  let hostActivateBacklog: AndroidHostActivateEvent[] = [];
+  const networkHandlers = new Set<(event: AndroidNetworkChangedEvent) => void | Promise<void>>();
 
   const api: AndroidCapabilityApi = {
     notifications: {
@@ -253,6 +268,187 @@ export function createAndroidCapabilityApi(
         return parseDeviceInfo(asRecord(raw, 'device.info'));
       },
     },
+
+    hosts: {
+      async list(signal?: AbortSignal): Promise<AndroidHostsSnapshot> {
+        const raw = await client.request(
+          CAPABILITY_METHODS.hostsList,
+          undefined,
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        const record = asRecord(raw, 'hosts.list');
+        const profileMode = record['profileMode'];
+        if (profileMode !== 'android' && profileMode !== 'android-client') {
+          throw new AndroidCapabilityError('UNAVAILABLE', 'hosts.list returned an invalid profileMode');
+        }
+        const selected = record['selectedHostId'];
+        if (selected !== null && selected !== undefined && typeof selected !== 'string') {
+          throw new AndroidCapabilityError('UNAVAILABLE', 'hosts.list returned an invalid selectedHostId');
+        }
+        return {
+          registryJson: readString(record, 'registryJson'),
+          selectedHostId: typeof selected === 'string' && selected.length > 0 ? selected : null,
+          profileMode,
+        };
+      },
+
+      async sync(
+        request: { readonly registryJson: string; readonly selectedHostId?: string | null },
+        signal?: AbortSignal,
+      ): Promise<void> {
+        if (typeof request.registryJson !== 'string' || request.registryJson.length === 0) {
+          throw new TypeError('hosts.sync requires registryJson');
+        }
+        await client.request(
+          CAPABILITY_METHODS.hostsSync,
+          {
+            registryJson: request.registryJson,
+            ...(request.selectedHostId === undefined ? {} : { selectedHostId: request.selectedHostId }),
+          },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+      },
+
+      async switchTo(
+        target: AndroidHostSwitchRequest,
+        signal?: AbortSignal,
+      ): Promise<{ readonly switched: boolean }> {
+        if (typeof target.hostId !== 'string' || target.hostId.trim().length === 0) {
+          throw new TypeError('hosts.switchTo requires hostId');
+        }
+        const raw = await client.request(
+          CAPABILITY_METHODS.hostsSwitchTo,
+          {
+            hostId: target.hostId,
+            ...(target.origin === undefined ? {} : { origin: target.origin }),
+            ...(target.url === undefined ? {} : { url: target.url }),
+            ...(target.transportType === undefined ? {} : { transportType: target.transportType }),
+            ...(target.loopbackIp === undefined ? {} : { loopbackIp: target.loopbackIp }),
+          },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        return { switched: readBoolean(asRecord(raw, 'hosts.switchTo'), 'switched') };
+      },
+
+      async notifyTunnelState(update: AndroidTunnelStateUpdate, signal?: AbortSignal): Promise<void> {
+        await client.request(
+          CAPABILITY_METHODS.hostsNotifyTunnelState,
+          {
+            hostId: update.hostId,
+            state: update.state,
+            ...(update.origin === undefined ? {} : { origin: update.origin }),
+            ...(update.loopbackIp === undefined ? {} : { loopbackIp: update.loopbackIp }),
+            ...(update.message === undefined ? {} : { message: update.message }),
+          },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+      },
+
+      async setProfileMode(
+        profileMode: AndroidProfileMode,
+        signal?: AbortSignal,
+      ): Promise<{ readonly profileMode: AndroidProfileMode }> {
+        if (profileMode !== 'android' && profileMode !== 'android-client') {
+          throw new TypeError(`unsupported profileMode: ${String(profileMode)}`);
+        }
+        const raw = await client.request(
+          CAPABILITY_METHODS.hostsSetProfileMode,
+          { profileMode },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        const returned = asRecord(raw, 'hosts.setProfileMode')['profileMode'];
+        if (returned !== 'android' && returned !== 'android-client') {
+          throw new AndroidCapabilityError('UNAVAILABLE', 'hosts.setProfileMode returned an invalid profileMode');
+        }
+        return { profileMode: returned };
+      },
+
+      onActivateRequest(handler: (event: AndroidHostActivateEvent) => void | Promise<void>): () => void {
+        if (typeof handler !== 'function') throw new TypeError('hosts.onActivateRequest requires a function');
+        hostActivateHandlers.add(handler);
+        if (hostActivateBacklog.length > 0) {
+          const pending = hostActivateBacklog;
+          hostActivateBacklog = [];
+          for (const event of pending) {
+            try {
+              void handler(event);
+            } catch {
+              // Ignore late handler failures.
+            }
+          }
+        }
+        return () => {
+          hostActivateHandlers.delete(handler);
+        };
+      },
+
+      onNetworkChanged(handler: (event: AndroidNetworkChangedEvent) => void | Promise<void>): () => void {
+        if (typeof handler !== 'function') throw new TypeError('hosts.onNetworkChanged requires a function');
+        networkHandlers.add(handler);
+        return () => {
+          networkHandlers.delete(handler);
+        };
+      },
+    },
+
+    sshKeys: {
+      async list(signal?: AbortSignal): Promise<readonly AndroidSshKeyInfo[]> {
+        const raw = await client.request(
+          CAPABILITY_METHODS.sshKeysList,
+          undefined,
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        const record = asRecord(raw, 'sshKeys.list');
+        const keys = record['keys'];
+        if (!Array.isArray(keys)) {
+          throw new AndroidCapabilityError('UNAVAILABLE', 'sshKeys.list returned a non-array keys field');
+        }
+        return keys.map((entry) => parseSshKeyInfo(asRecord(entry as JsonValue, 'sshKeys.list.entry')));
+      },
+
+      async importKey(request: AndroidSshKeyImportRequest, signal?: AbortSignal): Promise<AndroidSshKeyInfo> {
+        if (typeof request.label !== 'string' || request.label.trim().length === 0) {
+          throw new TypeError('sshKeys.importKey requires a non-empty label');
+        }
+        if (typeof request.privateKeyPem !== 'string' || request.privateKeyPem.trim().length === 0) {
+          throw new TypeError('sshKeys.importKey requires privateKeyPem');
+        }
+        const raw = await client.request(
+          CAPABILITY_METHODS.sshKeysImport,
+          {
+            ...(request.identityRef === undefined ? {} : { identityRef: request.identityRef }),
+            label: request.label,
+            privateKeyPem: request.privateKeyPem,
+          },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        return parseSshKeyInfo(asRecord(raw, 'sshKeys.importKey'));
+      },
+
+      async readPrivateKey(identityRef: string, signal?: AbortSignal): Promise<string> {
+        if (typeof identityRef !== 'string' || identityRef.trim().length === 0) {
+          throw new TypeError('sshKeys.readPrivateKey requires identityRef');
+        }
+        const raw = await client.request(
+          CAPABILITY_METHODS.sshKeysRead,
+          { identityRef },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        return readString(asRecord(raw, 'sshKeys.readPrivateKey'), 'privateKeyPem');
+      },
+
+      async deleteKey(identityRef: string, signal?: AbortSignal): Promise<boolean> {
+        if (typeof identityRef !== 'string' || identityRef.trim().length === 0) {
+          throw new TypeError('sshKeys.deleteKey requires identityRef');
+        }
+        const raw = await client.request(
+          CAPABILITY_METHODS.sshKeysDelete,
+          { identityRef },
+          { ...(signal === undefined ? {} : { signal }) },
+        );
+        return readBoolean(asRecord(raw, 'sshKeys.deleteKey'), 'deleted');
+      },
+    },
   };
 
   return {
@@ -292,6 +488,64 @@ export function createAndroidCapabilityApi(
           : {}),
       };
     },
+
+    dispatchHostActivate(payload: JsonValue | undefined): AndroidHostActivateEvent | undefined {
+      if (!isRecord(payload)) return undefined;
+      const hostId = payload['hostId'];
+      const requestedAt = payload['requestedAt'];
+      if (typeof hostId !== 'string' || hostId.length === 0) return undefined;
+      const event: AndroidHostActivateEvent = {
+        hostId,
+        requestedAt: typeof requestedAt === 'string' && requestedAt.length > 0
+          ? requestedAt
+          : new Date().toISOString(),
+      };
+      if (hostActivateHandlers.size === 0) {
+        hostActivateBacklog.push(event);
+        if (hostActivateBacklog.length > 4) hostActivateBacklog.shift();
+      } else {
+        for (const handler of hostActivateHandlers) {
+          try {
+            void handler(event);
+          } catch {
+            // Isolate consumer failures from IPC dispatch.
+          }
+        }
+      }
+      return event;
+    },
+
+    dispatchNetworkChanged(payload: JsonValue | undefined): AndroidNetworkChangedEvent | undefined {
+      if (!isRecord(payload)) return undefined;
+      const online = payload['online'];
+      if (typeof online !== 'boolean') return undefined;
+      const transport = payload['transport'];
+      const changedAt = payload['changedAt'];
+      const event: AndroidNetworkChangedEvent = {
+        online,
+        ...(typeof transport === 'string' && transport.length > 0 ? { transport } : {}),
+        changedAt: typeof changedAt === 'string' && changedAt.length > 0
+          ? changedAt
+          : new Date().toISOString(),
+      };
+      for (const handler of networkHandlers) {
+        try {
+          void handler(event);
+        } catch {
+          // Isolate consumer failures from IPC dispatch.
+        }
+      }
+      return event;
+    },
+  };
+}
+
+function parseSshKeyInfo(record: Record<string, unknown>): AndroidSshKeyInfo {
+  return {
+    identityRef: readString(record, 'identityRef'),
+    label: readString(record, 'label'),
+    fingerprint: readString(record, 'fingerprint'),
+    createdAt: readString(record, 'createdAt'),
   };
 }
 

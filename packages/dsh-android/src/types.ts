@@ -21,6 +21,12 @@ export const ANDROID_SERVICE_NAME = 'android';
 /** Event emitted on the host context when the user taps a DSH notification. */
 export const ANDROID_NOTIFICATION_CLICKED_EVENT = 'android/notification-clicked';
 
+/** Event emitted on the host context when the Kotlin shell requests activating a host tunnel. */
+export const ANDROID_HOST_ACTIVATE_EVENT = 'android/host-activate';
+
+/** Event emitted on the host context when Android connectivity changes (Wi-Fi/5G handoff). */
+export const ANDROID_NETWORK_CHANGED_EVENT = 'android/network-changed';
+
 /** Hard limits enforced by the Android provider. */
 export const ANDROID_CAPABILITY_LIMITS = {
   /** Total bytes accepted from one `ACTION_SEND`/`ACTION_VIEW` intent. */
@@ -232,6 +238,94 @@ export interface AndroidDeviceApi {
   info(signal?: AbortSignal): Promise<AndroidDeviceInfo>;
 }
 
+export type AndroidProfileMode = 'android' | 'android-client';
+
+export type AndroidTunnelConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error';
+
+export interface AndroidHostsSnapshot {
+  /** Canonical JSON document conforming to `hosts.schema.json` (metadata only, zero secrets). */
+  readonly registryJson: string;
+  readonly selectedHostId: string | null;
+  readonly profileMode: AndroidProfileMode;
+}
+
+export interface AndroidHostSwitchRequest {
+  /** Host id from `hosts.json`, or `'local'` to return to the on-device engine. */
+  readonly hostId: string;
+  /** Canonical bare `http(s)://host[:port]` origin (omitted when `hostId === 'local'`). */
+  readonly origin?: string;
+  /**
+   * Optional one-shot navigation URL (e.g. `?login=qr#<256bit>` or `?token=…`).
+   * Held strictly in memory for a single WebView load and never persisted or logged.
+   */
+  readonly url?: string;
+  readonly transportType?: string;
+  readonly loopbackIp?: string;
+}
+
+export interface AndroidTunnelStateUpdate {
+  readonly hostId: string;
+  readonly state: AndroidTunnelConnectionState;
+  readonly origin?: string;
+  readonly loopbackIp?: string;
+  /** Short secret-free status text when `state === 'error'`. */
+  readonly message?: string;
+}
+
+export interface AndroidHostActivateEvent {
+  readonly hostId: string;
+  readonly requestedAt: string;
+}
+
+export interface AndroidNetworkChangedEvent {
+  readonly online: boolean;
+  readonly transport?: string;
+  readonly changedAt: string;
+}
+
+export interface AndroidHostsApi {
+  list(signal?: AbortSignal): Promise<AndroidHostsSnapshot>;
+  sync(
+    request: { readonly registryJson: string; readonly selectedHostId?: string | null },
+    signal?: AbortSignal,
+  ): Promise<void>;
+  switchTo(target: AndroidHostSwitchRequest, signal?: AbortSignal): Promise<{ readonly switched: boolean }>;
+  notifyTunnelState(update: AndroidTunnelStateUpdate, signal?: AbortSignal): Promise<void>;
+  setProfileMode(
+    profileMode: AndroidProfileMode,
+    signal?: AbortSignal,
+  ): Promise<{ readonly profileMode: AndroidProfileMode }>;
+  onActivateRequest(handler: (event: AndroidHostActivateEvent) => void | Promise<void>): () => void;
+  onNetworkChanged(handler: (event: AndroidNetworkChangedEvent) => void | Promise<void>): () => void;
+}
+
+/** Public metadata for an SSH private key stored encrypted in Android Keystore. */
+export interface AndroidSshKeyInfo {
+  readonly identityRef: string;
+  readonly label: string;
+  readonly fingerprint: string;
+  readonly createdAt: string;
+}
+
+export interface AndroidSshKeyImportRequest {
+  readonly identityRef?: string;
+  readonly label: string;
+  /** Plaintext PEM passed over the private 0600 socket and immediately encrypted in Keystore. */
+  readonly privateKeyPem: string;
+}
+
+export interface AndroidSshKeysApi {
+  list(signal?: AbortSignal): Promise<readonly AndroidSshKeyInfo[]>;
+  importKey(request: AndroidSshKeyImportRequest, signal?: AbortSignal): Promise<AndroidSshKeyInfo>;
+  readPrivateKey(identityRef: string, signal?: AbortSignal): Promise<string>;
+  deleteKey(identityRef: string, signal?: AbortSignal): Promise<boolean>;
+}
+
 /**
  * The complete `ctx.android` service.
  *
@@ -246,6 +340,8 @@ export interface AndroidCapabilityApi {
   readonly clipboard: AndroidClipboardApi;
   readonly haptics: AndroidHapticsApi;
   readonly device: AndroidDeviceApi;
+  readonly hosts?: AndroidHostsApi;
+  readonly sshKeys?: AndroidSshKeysApi;
 }
 
 /** Structural Cordis context that exposes the service. */
@@ -256,4 +352,6 @@ export interface AndroidCapabilityContext {
 /** Runtime event map contributed to the host context by the bridge. */
 export interface AndroidCapabilityEvents {
   'android/notification-clicked'(click: AndroidNotificationClick): void;
+  'android/host-activate'(event: AndroidHostActivateEvent): void;
+  'android/network-changed'(event: AndroidNetworkChangedEvent): void;
 }

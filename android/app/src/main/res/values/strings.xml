@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">DSH Instant</string>
-    <string name="scaffold_placeholder">DSH Instant scaffold</string>
+    <string name="app_name">Android-dsh-instant</string>
+    <string name="scaffold_placeholder">Android-dsh-instant scaffold</string>
 
     <string name="host_bar_hosts">主机</string>
     <string name="host_bar_reload">刷新</string>
@@ -58,7 +58,7 @@
     <!-- 本机运行时（任务 04）：前台服务通知与加载页 -->
     <string name="notification_channel_name">本机宿主</string>
     <string name="notification_channel_description">显示本地 DSH 宿主的运行状态；结束后自动消失。</string>
-    <string name="notification_title">DSH Instant</string>
+    <string name="notification_title">Android-dsh-instant</string>
     <string name="notification_action_stop">停止</string>
     <string name="notification_text_idle">本机宿主已停止</string>
     <string name="notification_text_starting">本机宿主正在启动</string>
@@ -73,4 +73,36 @@
     <string name="boot_recover_confirm">安全模式会把当前 profile 补丁备份为 cordis.patch.yml.bak-&lt;时间戳&gt;，并用默认补丁重启。会话、凭据和已解压的运行时都会保留。继续？</string>
     <string name="toast_profile_recovered">已备份 profile 补丁：%1$s</string>
     <string name="toast_profile_recovered_no_backup">profile 没有可备份的补丁，已写入默认补丁</string>
+
+    <!-- 任务 09：远程主机、SSH 隧道与 android-client 精简模式 -->
+    <string name="host_list_local_client_mode">精简远程模式</string>
+    <string name="host_list_switch_profile_client">切换至精简远程模式（android-client）</string>
+    <string name="host_list_switch_profile_full">切换至完整本机模式（android）</string>
+    <string name="host_tunnel_connecting">正在连接隧道 %1$s…</string>
+    <string name="host_tunnel_reconnecting">隧道重连中 %1$s…</string>
+    <string name="host_tunnel_failed">隧道连接失败：%1$s</string>
+
+    <!-- 任务 11：GitHub Release 应用内更新检查 -->
+    <string name="update_menu_row">检查更新（v%1$s）</string>
+    <string name="update_dialog_title">应用更新</string>
+    <string name="update_checking">正在从官方 GitHub Release 检查更新…</string>
+    <string name="update_up_to_date">当前已是最新版本（v%1$s，build %2$d）。</string>
+    <string name="update_available_summary">发现新版本 v%1$s（build %2$d）\nSHA-256: %3$s…\n\n%4$s</string>
+    <string name="update_incompatible_api">发现新版本 v%1$s，但要求 Android API %2$d 及以上（当前 API %3$d）。</string>
+    <string name="update_error">检查更新失败：%1$s</string>
+    <string name="update_action_download">下载并校验安装</string>
+    <string name="update_action_test_feed">自定义测试源…</string>
+    <string name="update_auto_check_on">关闭启动自动检查</string>
+    <string name="update_auto_check_off">开启启动自动检查</string>
+    <string name="update_downloading">正在下载并校验更新包…</string>
+    <string name="update_download_progress">已下载 %1$d%%</string>
+    <string name="update_permission_title">需要允许安装应用</string>
+    <string name="update_permission_message">安装包已通过 SHA-256 与签名指纹校验。请在系统设置中允许 Android-dsh-instant 安装应用后返回重试。</string>
+    <string name="update_permission_open">前往系统设置</string>
+    <string name="update_verify_failed_sha">安全校验失败：安装包 SHA-256 不匹配，已立即拒绝并删除损坏文件。</string>
+    <string name="update_verify_failed_sig">安全校验失败：安装包签名指纹与当前应用不一致，已拒绝安装并删除文件。</string>
+    <string name="update_verify_failed_generic">更新包校验或下载失败：%1$s</string>
+    <string name="update_test_feed_title">测试 Release 元数据地址</string>
+    <string name="update_test_feed_hint">https://.../latest.json 或 http://127.0.0.1:.../latest.json</string>
+    <string name="update_test_feed_confirm">检查该源</string>
 </resources>

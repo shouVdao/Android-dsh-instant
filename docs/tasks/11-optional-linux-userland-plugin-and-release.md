@@ -28,7 +28,7 @@
 ### 2.2 GitHub Release 发布流水线与自更新
 1. **发布流水线（`.github/workflows/release.yml`）**：
    - 全部 Action 仍**100% 钉死 40 位 commit SHA**，最小 `permissions`，带 `timeout-minutes`；
-   - 按 `abi` 分包构建：`dsh-instant-<version>-arm64-v8a.apk`（主力）与可选 `x86_64.apk`，以及独立的 `linux-userland-rootfs-arm64.tar.zst`；
+   - 按 `abi` 分包构建：`android-dsh-instant-<version>-arm64-v8a.apk`（主力）与可选 `x86_64.apk`，以及独立的 `linux-userland-rootfs-arm64.tar.zst`；
    - 使用 GitHub Secrets 中的固定 Release 签名密钥签名（文档记录密钥保管与不可更换警示），生成 `SHA256SUMS.txt` 与发布元数据 `latest.json`（含 `version`、`versionCode`、`sha256`、`apkUrl`、`releaseNotes`、`minAndroidApi`）。
 2. **APK 体积与架构纯净门禁（`tooling/verify-release-apk.mjs`）**：
    - 自动校验 `arm64-v8a` APK 不含其他 ABI 的 `.so`、不含未脱敏 `.env`/私钥、不含 debuggable 标志、签名完整（`apksigner verify`）、`targetSdk >= 35`、`useLegacyPackaging = true`。

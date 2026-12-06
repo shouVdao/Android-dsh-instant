@@ -1,4 +1,4 @@
-# The dsh-instant Android bundle patch: the Android surface over the
+# The Android-dsh-instant Android bundle patch: the Android surface over the
 # @deepseek-ai/dsh-base + @deepseek-ai/dsh-web-app layers. Applied last, so
 # every row below overrides the Web composition.
 #
@@ -73,7 +73,7 @@
     mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
     workspaceRoot: !!js (process.env.DSH_HOME ?? '').replace(/\/dsh-home$/, '/workspaces/default')
 
-# ── dsh-instant rows ────────────────────────────────────────────────────────
+# ── Android-dsh-instant rows ────────────────────────────────────────────────
 
 - insert:
     # Browse backend + its client surface: the pinned directory-picker pair.
@@ -112,14 +112,20 @@
     - id: dsh-instant-android-notifications
       name: '@dsh-instant/dsh-android-notifications'
 
-    # ── task 09 slot: remote hosts ──
-    # Frontend for connecting the app to a remote DSH host. Fill in when the
-    # package exists; keep the id and package name stable.
-    # - id: dsh-instant-remote-hosts
-    #   name: '@dsh-instant/dsh-remote-hosts'
+    # ── task 09: remote hosts & pluggable transport seam ──
+    # Service definition (`remoteTransport` + 127.0.1.x allocator) and the
+    # built-in Remote Hosts plugin (Host + Client, direct + ssh-tunnel).
+    - id: dsh-instant-remote-transport
+      name: '@dsh-instant/dsh-remote-transport'
 
-    # ── task 10 slot: dsh-android-ui ──
-    # Native-feeling Android shell/UX layer (dsh.client rows). Fill in when the
-    # package exists; keep the id and package name stable.
-    # - id: dsh-instant-android-ui
-    #   name: '@dsh-instant/dsh-android-ui'
+    - id: dsh-instant-remote-hosts
+      name: '@dsh-instant/dsh-android-remote-hosts'
+
+    # ── task 10: Android UI polish (native-feeling shell layer) ──
+    # A thin incremental `dsh.client` row: it registers no Host services and
+    # installs nothing at load time; the Client half mounts only inside the
+    # Android WebView (UA marker `DshInstantShell/1` + coarse pointer). It
+    # takes over the back gesture through `window.__DSH_ANDROID_BACK__` and
+    # publishes the shell geometry as scoped CSS custom properties.
+    - id: dsh-instant-android-ui
+      name: '@dsh-instant/dsh-android-ui'

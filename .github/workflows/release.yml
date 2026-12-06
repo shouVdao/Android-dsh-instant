@@ -1,0 +1,239 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.2.0)'
+        required: true
+        type: string
+      version_code:
+        description: 'Monotonic Android versionCode integer'
+        required: true
+        type: string
+      include_x86_64:
+        description: 'Also build optional x86_64 APK'
+        required: false
+        default: false
+        type: boolean
+
+# Task 11 security baseline: read-only by default; contents:write is granted ONLY to the publish job.
+# Every action is pinned to a 40-hex commit SHA and verified by tooling/check-workflows.mjs.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Contracts, tests, and workflow pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.28.5
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run full verification suite
+        run: pnpm run verify
+
+  build-linux-userland:
+    name: Build optional Linux userland rootfs and tawcroot
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: verify
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install zstd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+      - name: Ensure pinned Android NDK 28.2.13676358
+        run: |
+          set -euo pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+      - name: Build libdsh_tawcroot.so (arm64-v8a & x86_64)
+        run: python3 runtime-builder/linux-userland/build-tawcroot.py
+      - name: Build independent linux-userland-rootfs-arm64.tar.zst
+        run: python3 runtime-builder/linux-userland/build-rootfs.py --abi arm64-v8a
+      - name: Upload tawcroot jniLibs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tawcroot-jnilibs
+          path: runtime-builder/out/linux-userland/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload linux-userland rootfs asset
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-userland-rootfs-arm64
+          path: runtime-builder/out/linux-userland-rootfs/linux-userland-rootfs-arm64.tar.zst*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-apk-arm64:
+    name: Build signed arm64-v8a release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs:
+      - verify
+      - build-linux-userland
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.28.5
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - name: Install JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Download tawcroot jniLibs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: tawcroot-jnilibs
+          path: runtime-builder/out/linux-userland
+      - name: Build workspace packages and arm64 runtime
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run build
+          node runtime-builder/pack-dsh.mjs --abi arm64-v8a
+      - name: Resolve release version and versionCode
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            VCODE="${{ inputs.version_code }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+            VCODE="$(date -u +%y%m%d%H%M)"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
+      - name: Build, lint, test, and verify signed arm64 release APK
+        env:
+          DSH_RELEASE_KEYSTORE_BASE64: ${{ secrets.DSH_RELEASE_KEYSTORE_BASE64 }}
+          DSH_RELEASE_STORE_PASSWORD: ${{ secrets.DSH_RELEASE_STORE_PASSWORD }}
+          DSH_RELEASE_KEY_ALIAS: ${{ secrets.DSH_RELEASE_KEY_ALIAS }}
+          DSH_RELEASE_KEY_PASSWORD: ${{ secrets.DSH_RELEASE_KEY_PASSWORD }}
+          DSH_VERSION_NAME: ${{ steps.meta.outputs.version }}
+          DSH_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="$(mktemp "${RUNNER_TEMP}/dsh-release-XXXXXX.jks")"
+          chmod 600 "$KEYSTORE_FILE"
+          cleanup() {
+            if [ -f "$KEYSTORE_FILE" ]; then
+              shred -u "$KEYSTORE_FILE" 2>/dev/null || rm -f "$KEYSTORE_FILE"
+            fi
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$DSH_RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          export DSH_RELEASE_STORE_FILE="$KEYSTORE_FILE"
+
+          (
+            cd android
+            ./gradlew :app:testArm64ReleaseUnitTest :app:lintArm64Release :app:assembleArm64Release --no-daemon --stacktrace
+          )
+
+          APK="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
+          node tooling/verify-release-apk.mjs "$APK" --abi arm64-v8a
+
+          mkdir -p dist-release
+          cp "$APK" "dist-release/android-dsh-instant-${DSH_VERSION_NAME}-arm64-v8a.apk"
+      - name: Upload verified arm64 release APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apk-arm64
+          path: dist-release/android-dsh-instant-*-arm64-v8a.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Generate checksums, latest.json, and publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - build-linux-userland
+      - build-apk-arm64
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+      - name: Download release APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-apk-arm64
+          path: dist-release
+      - name: Download optional Linux userland rootfs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: linux-userland-rootfs-arm64
+          path: dist-release
+      - name: Generate SHA256SUMS.txt and latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            VCODE="${{ inputs.version_code }}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            VCODE="$(date -u +%y%m%d%H%M)"
+          fi
+
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          node tooling/generate-release-metadata.mjs \
+            --version "$VERSION" \
+            --version-code "$VCODE" \
+            --min-android-api 29 \
+            --base-url "$BASE_URL" \
+            --dir dist-release \
+            --notes "Android-dsh-instant ${TAG} release."
+
+          PRERELEASE_FLAG=""
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "$TAG" \
+            dist-release/android-dsh-instant-*-arm64-v8a.apk \
+            dist-release/linux-userland-rootfs-arm64.tar.zst \
+            dist-release/SHA256SUMS.txt \
+            dist-release/latest.json \
+            --title "Android-dsh-instant ${TAG}" \
+            --generate-notes \
+            $PRERELEASE_FLAG

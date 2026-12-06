@@ -13,6 +13,8 @@
 import { IPC_LIMITS } from '@dsh-instant/android-protocol';
 
 import {
+  ANDROID_HOST_ACTIVATE_EVENT,
+  ANDROID_NETWORK_CHANGED_EVENT,
   ANDROID_NOTIFICATION_CLICKED_EVENT,
   ANDROID_SERVICE_NAME,
   AndroidCapabilityError,
@@ -146,6 +148,16 @@ export function apply(ctx: AndroidBridgeContext, config: Config = {}): void {
           }
           case CAPABILITY_EVENTS.shareReceived: {
             bundle.dispatchShare(event.payload);
+            return;
+          }
+          case CAPABILITY_EVENTS.hostActivate: {
+            const activation = bundle.dispatchHostActivate(event.payload);
+            if (activation !== undefined) ctx.emit(ANDROID_HOST_ACTIVATE_EVENT, activation);
+            return;
+          }
+          case CAPABILITY_EVENTS.networkChanged: {
+            const network = bundle.dispatchNetworkChanged(event.payload);
+            if (network !== undefined) ctx.emit(ANDROID_NETWORK_CHANGED_EVENT, network);
             return;
           }
           default:

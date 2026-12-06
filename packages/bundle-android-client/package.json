@@ -1,0 +1,35 @@
+{
+  "name": "@dsh-instant/dsh-android-client",
+  "version": "0.1.0-alpha.0",
+  "description": "Lean Android client-only application bundle: minimal web container, auth, ctx.android, ctx.remoteTransport, remote hosts, and Plugin Manager without agent loop, tools, SQLite search, or LLM adapters.",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "dist"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "typecheck": "node -e \"process.exit(0)\"",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@dsh-instant/dsh-android": "workspace:*",
+    "@dsh-instant/dsh-android-auth": "workspace:*",
+    "@dsh-instant/dsh-android-bridge": "workspace:*",
+    "@dsh-instant/dsh-android-remote-hosts": "workspace:*",
+    "@dsh-instant/dsh-remote-transport": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  }
+}
