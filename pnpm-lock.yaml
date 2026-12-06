@@ -8,6 +8,18 @@ importers:
 
   .: {}
 
+  examples/plugin-e2e-canary:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
   packages/android-protocol:
     dependencies:
       ajv:
@@ -16,6 +28,110 @@ importers:
       ajv-formats:
         specifier: ^3.0.1
         version: 3.0.1(ajv@8.20.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/bundle-android-app:
+    dependencies:
+      '@dsh-instant/dsh-android':
+        specifier: workspace:*
+        version: link:../dsh-android
+      '@dsh-instant/dsh-android-auth':
+        specifier: workspace:*
+        version: link:../dsh-android-auth
+      '@dsh-instant/dsh-android-bridge':
+        specifier: workspace:*
+        version: link:../dsh-android-bridge
+      '@dsh-instant/dsh-android-notifications':
+        specifier: workspace:*
+        version: link:../dsh-android-notifications
+      '@dsh-instant/dsh-android-shell':
+        specifier: workspace:*
+        version: link:../dsh-android-shell
+      '@dsh-instant/dsh-sandbox-android':
+        specifier: workspace:*
+        version: link:../dsh-sandbox-android
+
+  packages/dsh-android:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/dsh-android-auth:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/dsh-android-bridge:
+    dependencies:
+      '@dsh-instant/android-protocol':
+        specifier: workspace:*
+        version: link:../android-protocol
+      '@dsh-instant/dsh-android':
+        specifier: workspace:*
+        version: link:../dsh-android
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/dsh-android-notifications:
+    dependencies:
+      '@dsh-instant/dsh-android':
+        specifier: workspace:*
+        version: link:../dsh-android
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/dsh-android-shell:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
+
+  packages/dsh-sandbox-android:
     devDependencies:
       '@types/node':
         specifier: ^26.6.11

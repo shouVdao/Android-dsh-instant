@@ -91,6 +91,9 @@ enum class FailureCode(val wire: String) {
     /** The host sent a `fatal` frame. */
     HANDSHAKE_FAILED("handshake-failed"),
 
+    /** The bundled Android profile could not be initialized or recovered (task 06). */
+    PROFILE_INIT_FAILED("profile-init-failed"),
+
     /** The service could not be started, for example because notifications are disabled and the platform refused the foreground promotion. */
     SERVICE_UNAVAILABLE("service-unavailable"),
     ;

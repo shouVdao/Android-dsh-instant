@@ -64,13 +64,11 @@ internal class DshProcess(
             preload.absolutePath,
             bootstrap.absolutePath,
             "--socket",
-            paths.socketName,
+            paths.hostSocketFile.absolutePath,
             "--socket-kind",
-            "abstract",
-            "--login-file",
-            paths.loginUrl.absolutePath,
+            "filesystem",
             "--profile",
-            "web",
+            "android",
             "--host",
             "127.0.0.1",
             "--port",
@@ -198,6 +196,11 @@ internal class DshProcess(
         environment["TERM"] = "dumb"
         environment["DSH_NATIVE_LIB_DIR"] = nativeLibraryDir.absolutePath
         environment["DSH_RUNTIME_DIR"] = paths.current.absolutePath
+        // The packaged Node binary, so `host-bootstrap.mjs` can hand the bundled pnpm
+        // executor to the profile as a `packageManager` fact (Plugin Manager).
+        environment["DSH_NODE_BIN"] = File(paths.envBin, "node").absolutePath
+        // Task 08: same-UID capability channel owned by the UI process. The host only connects.
+        environment["DSH_ANDROID_CAPABILITY_SOCKET"] = paths.capabilitySocketFile.absolutePath
         environment["LD_LIBRARY_PATH"] = nativeLibraryDir.absolutePath
         environment["DSH_LOG_RING"] = "android"
         return environment

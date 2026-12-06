@@ -1,0 +1,9 @@
+# Bundle patch of the e2e canary example.
+#
+# Plugin Manager refuses a package that declares no bundle, so the canary ships
+# its own: one row mounting the host half. The row id is namespaced with the
+# package name to stay unique across the composed profile, and the module name
+# is the package itself (its default export is the plugin object).
+- insert:
+    - id: plugin-e2e-canary
+      name: '@dsh-instant/plugin-e2e-canary'

@@ -9,7 +9,6 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +21,7 @@ import android.os.RemoteException
 import android.util.Log
 import android.widget.Toast
 import dev.dshinstant.app.R
+import dev.dshinstant.app.security.HostAuthHandshake
 import dev.dshinstant.app.shell.MainActivity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,6 +63,9 @@ class DshHostService : Service() {
     /** Host process factory; may only be called from [work]. */
     private lateinit var hostRunner: DshProcess
 
+    /** Bundled Android profile (`$DSH_HOME/profiles/android`); safe-mode recovery owner. */
+    private lateinit var profile: AndroidProfile
+
     /** Single thread that owns install, launch and stop. */
     private val work: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "dsh-runtime").apply { isDaemon = true }
@@ -92,21 +95,25 @@ class DshHostService : Service() {
     @Volatile
     private var nodeProcess: Process? = null
 
-    /** Server side of the private socket, closed on stop to unblock `accept`. */
+    /** Server side of the private 0600 filesystem Unix socket, closed on stop to unblock `accept`. */
     @Volatile
-    private var socketServer: LocalServerSocket? = null
+    private var socketServer: HostAuthHandshake.PrivateUnixServer? = null
 
-    /** Accepted socket to the host, used to send `shutdown`. */
+    /** Accepted socket to the host, used for credential handoff and `shutdown`. */
     @Volatile
     private var socketClient: LocalSocket? = null
 
-    /** True while a stop is in flight, so a deliberate exit is not reported as a crash. */
+    /** True while a stop or restart is in flight, so a deliberate exit is not reported as a crash. */
     @Volatile
     private var stopping = false
 
-    /** One-shot sign-in URL published with the last `ready` frame. */
+    /** Active single-use auth handshake state machine for the current host boot. */
     @Volatile
-    private var loginUrl: String? = null
+    private var authHandshake: HostAuthHandshake.StateMachine? = null
+
+    /** Settled loopback session (host, port, wipeable credential) for the current host boot. */
+    @Volatile
+    private var activeSession: HostAuthHandshake.ReadySession? = null
 
     /** Counts down when the host answers `shutdown-complete`. */
     @Volatile
@@ -148,7 +155,17 @@ class DshHostService : Service() {
         )
         hostRunner = DshProcess(paths, File(applicationInfo.nativeLibraryDir), logs)
         createNotificationChannel()
-        currentState = readInstalledState()
+        profile = AndroidProfile(paths.home)
+        // First launch creates the profile; later launches only fill in missing files so user
+        // edits survive. A broken filesystem must be visible, never silently reset.
+        val profileFailure = try {
+            profile.ensureInitialized()
+            null
+        } catch (exception: IOException) {
+            logs.append("[profile] init failed: ${exception.message}")
+            RuntimeState.Failed(FailureCode.PROFILE_INIT_FAILED, exception.message ?: "profile init failed")
+        }
+        currentState = profileFailure ?: readInstalledState()
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
@@ -158,6 +175,12 @@ class DshHostService : Service() {
         when (intent?.action) {
             RuntimeContract.ACTION_STOP -> {
                 requestStop()
+                return START_NOT_STICKY
+            }
+
+            RuntimeContract.ACTION_RESTART -> {
+                promoteToForeground()
+                requestRestart()
                 return START_NOT_STICKY
             }
 
@@ -175,6 +198,7 @@ class DshHostService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        wipeAuthMaterial()
         closeQuietly(socketServer)
         socketServer = null
         nodeProcess?.let { process ->
@@ -196,7 +220,7 @@ class DshHostService : Service() {
             RuntimeContract.MSG_CONNECT -> message.replyTo?.let { target ->
                 addSubscriber(target)
                 send(target, RuntimeContract.MSG_STATE, RuntimeStateCodec.encode(currentState))
-                loginUrl?.let { url -> send(target, RuntimeContract.MSG_LOGIN_URL, url, RuntimeContract.EXTRA_LOGIN_URL) }
+                activeSession?.let { session -> sendAuthSession(target, session) }
                 send(target, RuntimeContract.MSG_LOG_TAIL, encodeLogTail(message.data.getInt("limit", DEFAULT_LOG_TAIL)), RuntimeContract.EXTRA_LOGS)
             }
 
@@ -207,7 +231,12 @@ class DshHostService : Service() {
             }
 
             RuntimeContract.MSG_STOP -> requestStop()
+            RuntimeContract.MSG_RESTART -> {
+                promoteToForeground()
+                requestRestart()
+            }
             RuntimeContract.MSG_RESET -> requestReset()
+            RuntimeContract.MSG_RECOVER_PROFILE -> requestRecoverProfile()
             RuntimeContract.MSG_LOGS -> message.replyTo?.let { target ->
                 send(target, RuntimeContract.MSG_LOG_TAIL, encodeLogTail(message.data.getInt("limit", DEFAULT_LOG_TAIL)), RuntimeContract.EXTRA_LOGS)
             }
@@ -283,25 +312,29 @@ class DshHostService : Service() {
         launchRuntime()
     }
 
-    /** Spawn Node, accept its private connection and supervise the handshake. Runs on [work]. */
+    /** Spawn Node, accept its private 0600 filesystem socket and supervise the auth handshake. Runs on [work]. */
     private fun launchRuntime() {
         paths.prepareDirectories()
         hostRunner.clearPid()
         hostRunner.linkTools()
+        wipeAuthMaterial()
         val server = try {
-            LocalServerSocket(paths.socketName)
+            HostAuthHandshake.bindPrivateUnixSocket(paths.envIpc, paths.hostSocketFile.name)
         } catch (exception: IOException) {
             publish(RuntimeState.Failed(FailureCode.IPC_FAILED, "cannot open the private socket: ${exception.message}"))
             return
         }
+        val handshake = HostAuthHandshake.StateMachine()
         socketServer = server
+        authHandshake = handshake
         shutdownLatch = CountDownLatch(1)
-        loginUrl = null
         hostPid = null
         publish(RuntimeState.Starting)
         val launched = try {
             hostRunner.launch(hostRunner.spec())
         } catch (exception: IOException) {
+            handshake.clear()
+            authHandshake = null
             closeQuietly(server)
             socketServer = null
             publish(RuntimeState.Failed(FailureCode.NODE_MISSING, exception.message ?: "cannot execute the bundled node"))
@@ -314,39 +347,35 @@ class DshHostService : Service() {
         // stop request would queue behind it forever.
         reader.execute {
             try {
-                supervise(server, launched)
+                supervise(server, handshake, launched)
             } finally {
                 watchdogTask?.cancel(false)
-                recycle(server, launched)
+                recycle(server, handshake, launched)
             }
         }
     }
 
-    /** Read protocol frames until the host closes the socket. Runs on [reader]. */
-    private fun supervise(server: LocalServerSocket, launched: Process) {
+    /** Read protocol frames and complete the private credential exchange until the host disconnects. Runs on [reader]. */
+    private fun supervise(
+        server: HostAuthHandshake.PrivateUnixServer,
+        handshake: HostAuthHandshake.StateMachine,
+        launched: Process,
+    ) {
         val client = try {
-            server.accept()
-        } catch (exception: IOException) {
+            server.acceptVerified(android.os.Process.myUid())
+        } catch (exception: SecurityException) {
+            logs.append("[ipc] ${exception.message ?: "rejected foreign connection"}")
+            if (!stopping) {
+                publish(RuntimeState.Failed(FailureCode.HANDSHAKE_FAILED, "a foreign process connected to the private host socket"))
+            }
+            return
+        } catch (_: IOException) {
             if (!stopping) {
                 publish(RuntimeState.Failed(FailureCode.HANDSHAKE_TIMEOUT, "the host never connected to the shell"))
             }
             return
         }
         socketClient = client
-        val peer = try {
-            client.peerCredentials
-        } catch (_: IOException) {
-            null
-        }
-        if (peer == null || peer.uid != android.os.Process.myUid()) {
-            // Abstract Unix sockets are reachable by name from every app on the device,
-            // and this name is derived from a predictable files/ path, so a foreign
-            // connection must never be allowed to drive the runtime (task 04 §3).
-            logs.append("[ipc] rejected a connection from uid ${peer?.uid ?: "unknown"}")
-            closeQuietly(client)
-            publish(RuntimeState.Failed(FailureCode.HANDSHAKE_FAILED, "a foreign process connected to the private host socket"))
-            return
-        }
         val reader = BufferedReader(InputStreamReader(client.inputStream, Charsets.UTF_8))
         while (true) {
             val line = try {
@@ -374,9 +403,33 @@ class DshHostService : Service() {
                         hostRunner.recordPid(announced)
                         logs.append("[ipc] host pid $announced")
                     }
+                    val authLine = try {
+                        handshake.onStarting(frame)
+                    } catch (exception: IllegalStateException) {
+                        if (!stopping) {
+                            publish(RuntimeState.Failed(FailureCode.HANDSHAKE_FAILED, exception.message ?: "invalid starting handshake"))
+                        }
+                        return
+                    }
+                    handshake.credentialCopyForRedaction()?.let { logs.addSecret(it) }
+                    try {
+                        client.outputStream.apply {
+                            write((authLine + "\n").toByteArray(Charsets.UTF_8))
+                            flush()
+                        }
+                        logs.append("[ipc] delivered single-use auth credential over private socket")
+                    } catch (exception: IOException) {
+                        if (!stopping) {
+                            publish(RuntimeState.Failed(FailureCode.IPC_FAILED, "failed to send auth credential: ${exception.message}"))
+                        }
+                        return
+                    }
                 }
 
-                is HostFrame.Ready -> onReady(launched, frame)
+                is HostFrame.Ready -> {
+                    if (!onReady(handshake, frame)) return
+                }
+
                 is HostFrame.Fatal -> {
                     publish(RuntimeState.Failed(mapFatal(frame.code), frame.message))
                     shutdownLatch?.countDown()
@@ -407,87 +460,116 @@ class DshHostService : Service() {
         }
     }
 
-    /** Publish the settled address and hand the one-shot sign-in URL to the UI. */
-    private fun onReady(launched: Process, frame: HostFrame.Ready) {
-        val pid = frame.pid?.toInt() ?: hostPid ?: -1
+    /** Publish the settled loopback address and deliver the in-memory credential to the UI process. */
+    private fun onReady(handshake: HostAuthHandshake.StateMachine, frame: HostFrame.Ready): Boolean {
+        val session = try {
+            handshake.onReady(frame)
+        } catch (exception: IllegalStateException) {
+            if (!stopping) {
+                publish(RuntimeState.Failed(FailureCode.HANDSHAKE_FAILED, exception.message ?: "unexpected ready frame"))
+            }
+            return false
+        }
+        val pid = session.pid.toInt()
         if (pid > 0 && pid != hostPid) {
             hostPid = pid
             hostRunner.recordPid(pid)
         }
-        val url = awaitLoginUrl()
-        loginUrl = url
-        publish(RuntimeState.Running(frame.host, frame.port, pid.toLong()))
-        url?.let {
-            broadcastLoginUrl(it)
-            logs.append("[ipc] login url handed to the shell (${it.length} chars)")
-        }
-        logs.append("[ipc] ready on ${frame.host}:${frame.port} (pid $pid)")
+        activeSession?.wipe()
+        activeSession = session
+        publish(RuntimeState.Running(session.host, session.port, session.pid))
+        broadcastAuthSession(session)
+        logs.append("[ipc] ready on ${session.host}:${session.port} (pid $pid)")
+        return true
     }
 
-    /** Read the bootstrap's private sign-in hand-off, retrying briefly because `ready` races the rename. */
-    private fun awaitLoginUrl(): String? {
-        repeat(LOGIN_URL_ATTEMPTS) {
-            val file = paths.loginUrl
-            if (file.isFile) {
-                val text = try {
-                    file.readText().trim()
-                } catch (_: IOException) {
-                    null
-                }
-                if (!text.isNullOrEmpty()) {
-                    file.delete()
-                    return text
-                }
+    /** Deliver the active loopback session to one subscriber over same-UID Binder IPC. */
+    private fun sendAuthSession(target: Messenger, session: HostAuthHandshake.ReadySession) {
+        val credential = session.copyCredential() ?: return
+        try {
+            val message = Message.obtain(null, RuntimeContract.MSG_AUTH_SESSION)
+            message.data = Bundle().apply {
+                putString(RuntimeContract.EXTRA_AUTH_HOST, session.host)
+                putInt(RuntimeContract.EXTRA_AUTH_PORT, session.port)
+                putCharArray(RuntimeContract.EXTRA_AUTH_CREDENTIAL, credential)
             }
-            Thread.sleep(LOGIN_URL_RETRY_MS)
+            try {
+                target.send(message)
+            } catch (_: RemoteException) {
+                removeSubscriber(target)
+            }
+        } finally {
+            HostAuthHandshake.wipe(credential)
         }
-        return null
     }
 
-    /** Send the one-shot URL to an already connected subscriber. */
-    private fun broadcastLoginUrl(url: String) {
+    /** Deliver the active loopback session to every connected UI subscriber. */
+    private fun broadcastAuthSession(session: HostAuthHandshake.ReadySession) {
         val targets = synchronized(stateLock) { subscribers.toList() }
-        targets.forEach { send(it, RuntimeContract.MSG_LOGIN_URL, url, RuntimeContract.EXTRA_LOGIN_URL) }
+        targets.forEach { sendAuthSession(it, session) }
+    }
+
+    /** Wipe all in-memory auth credentials held by the service. */
+    private fun wipeAuthMaterial() {
+        activeSession?.wipe()
+        activeSession = null
+        authHandshake?.clear()
+        authHandshake = null
+    }
+
+    /** Stop the live host process synchronously on [work] without stopping the service itself. */
+    private fun stopHostOnWorker(graceMs: Long) {
+        stopping = true
+        wipeAuthMaterial()
+        if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
+            publish(RuntimeState.Stopping)
+        }
+        val client = socketClient
+        if (client != null) {
+            try {
+                val frame = HostFrameCodec.requestShutdown("user", graceMs)
+                client.outputStream.apply {
+                    write((frame + "\n").toByteArray(Charsets.UTF_8))
+                    flush()
+                }
+            } catch (_: IOException) {
+                // The socket is already gone; the signal path below still stops the process.
+            }
+        }
+        val answered = shutdownLatch?.await(graceMs, TimeUnit.MILLISECONDS) ?: false
+        val launched = nodeProcess
+        if (launched != null) {
+            if (answered) {
+                hostRunner.awaitExit(launched, graceMs)
+            }
+            if (launched.isAlive) hostRunner.terminate(launched, hostPid, graceMs)
+        }
+        nodeProcess = null
+        shutdownLatch = null
+        closeQuietly(socketServer)
+        socketServer = null
+        closeQuietly(socketClient)
+        socketClient = null
+        hostRunner.clearPid()
     }
 
     /** Stop the host: `shutdown` frame, wait for the answer, then escalate to signals. Runs on [work]. */
     private fun requestStop() {
         work.execute {
             logs.append("[service] stopping the host gracefully")
-            stopping = true
-            if (currentState is RuntimeState.Running || currentState is RuntimeState.Starting) {
-                publish(RuntimeState.Stopping)
-            }
-            val client = socketClient
-            if (client != null) {
-                try {
-                    val frame = HostFrameCodec.requestShutdown("foreground service stopped", SHUTDOWN_GRACE_MS)
-                    client.outputStream.apply {
-                        write((frame + "\n").toByteArray(Charsets.UTF_8))
-                        flush()
-                    }
-                } catch (_: IOException) {
-                    // The socket is already gone; the signal path below still stops the process.
-                }
-            }
-            val answered = shutdownLatch?.await(SHUTDOWN_GRACE_MS, TimeUnit.MILLISECONDS) ?: false
-            val launched = nodeProcess
-            if (launched != null) {
-                if (answered) {
-                    hostRunner.awaitExit(launched, SHUTDOWN_GRACE_MS)
-                }
-                if (launched.isAlive) hostRunner.terminate(launched, hostPid, SHUTDOWN_GRACE_MS)
-            }
-            nodeProcess = null
-            shutdownLatch = null
-            closeQuietly(socketServer)
-            socketServer = null
-            closeQuietly(socketClient)
-            socketClient = null
-            hostRunner.clearPid()
+            stopHostOnWorker(SHUTDOWN_GRACE_MS)
             publish(if (installer.isInstalled()) readInstalledState() else RuntimeState.NotInstalled)
             demoteFromForeground()
             stopSelf()
+        }
+    }
+
+    /** Restart the host cleanly with a fresh ephemeral port and fresh 256-bit credential. Runs on [work]. */
+    private fun requestRestart() {
+        work.execute {
+            logs.append("[service] restarting the host with credential rotation")
+            stopHostOnWorker(SHUTDOWN_GRACE_MS)
+            startRuntime()
         }
     }
 
@@ -495,6 +577,7 @@ class DshHostService : Service() {
     private fun requestReset() {
         work.execute {
             stopping = true
+            wipeAuthMaterial()
             val launched = nodeProcess
             if (launched != null) {
                 if (launched.isAlive) hostRunner.terminate(launched, hostPid, RESET_GRACE_MS)
@@ -513,19 +596,60 @@ class DshHostService : Service() {
         }
     }
 
+    /**
+     * Safe-mode recovery: move the profile patch aside, write the default patch, then
+     * restart with the restored bundle list. Runs on [work] so it can never race a start.
+     */
+    private fun requestRecoverProfile() {
+        work.execute {
+            val recovery = try {
+                profile.recover()
+            } catch (exception: IOException) {
+                logs.append("[profile] recovery failed: ${exception.message}")
+                publish(RuntimeState.Failed(FailureCode.PROFILE_INIT_FAILED, exception.message ?: "profile recovery failed"))
+                return@execute
+            }
+            logs.append("[profile] recovered; backup=${recovery.backup?.name ?: "none"}")
+            val targets = synchronized(stateLock) { subscribers.toList() }
+            targets.forEach { target ->
+                val message = Message.obtain(null, RuntimeContract.MSG_PROFILE_RECOVERED)
+                message.data = Bundle().apply {
+                    putString(RuntimeContract.EXTRA_PROFILE_BACKUP, recovery.backup?.absolutePath)
+                }
+                try {
+                    target.send(message)
+                } catch (_: RemoteException) {
+                    removeSubscriber(target)
+                }
+            }
+            requestStart()
+        }
+    }
+
     /** Fail the handshake when `ready` never arrives, and stop whatever is left. */
     private fun scheduleWatchdog(launched: Process) {
         watchdogTask = watchdog.schedule({
             if (currentState is RuntimeState.Running || currentState is RuntimeState.Stopping) return@schedule
             if (!launched.isAlive) return@schedule
+            wipeAuthMaterial()
             publish(RuntimeState.Failed(FailureCode.HANDSHAKE_TIMEOUT, "the host did not report readiness within ${READY_TIMEOUT_MS / 1000} s"))
             closeQuietly(socketServer)
             hostRunner.terminate(launched, hostPid, WATCHDOG_KILL_MS)
         }, READY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 
-    /** Close the socket pair and make sure nothing of the host survives. */
-    private fun recycle(server: LocalServerSocket, launched: Process) {
+    /** Close the socket pair, wipe credentials for this boot, and make sure nothing of the host survives. */
+    private fun recycle(
+        server: HostAuthHandshake.PrivateUnixServer,
+        handshake: HostAuthHandshake.StateMachine,
+        launched: Process,
+    ) {
+        handshake.clear()
+        if (authHandshake === handshake) authHandshake = null
+        if (nodeProcess === launched) {
+            activeSession?.wipe()
+            activeSession = null
+        }
         closeQuietly(server)
         if (socketServer === server) socketServer = null
         closeQuietly(socketClient)
@@ -687,7 +811,8 @@ class DshHostService : Service() {
     /** Map the bootstrap's `fatal.code` onto the shell's failure vocabulary. */
     private fun mapFatal(code: String): FailureCode = when (code) {
         "READY_TIMEOUT" -> FailureCode.HANDSHAKE_TIMEOUT
-        "IPC_UNAVAILABLE" -> FailureCode.IPC_FAILED
+        "IPC_UNAVAILABLE", "IPC_BROKEN" -> FailureCode.IPC_FAILED
+        "AUTH_FAILED", "PORT_BIND_FAILED" -> FailureCode.HANDSHAKE_FAILED
         else -> FailureCode.HANDSHAKE_FAILED
     }
 
@@ -727,11 +852,5 @@ class DshHostService : Service() {
 
         /** Unparsed frames are logged truncated so the ring stays readable. */
         const val MAX_IGNORED_FRAME_CHARS = 200
-
-        /** How often the shell re-checks the sign-in hand-off file after `ready`. */
-        const val LOGIN_URL_ATTEMPTS = 10
-
-        /** Delay between those checks. */
-        const val LOGIN_URL_RETRY_MS = 50L
     }
 }

@@ -123,6 +123,7 @@
     <div class="actions">
       <button id="retry" class="primary hidden" type="button">重试</button>
       <button id="reset" class="danger hidden" type="button">重置运行时</button>
+      <button id="recover" class="danger hidden" type="button">安全模式恢复</button>
       <button id="toggleLogs" type="button">查看日志</button>
     </div>
 
@@ -161,6 +162,7 @@
         errorText: document.getElementById("errorText"),
         retry: document.getElementById("retry"),
         reset: document.getElementById("reset"),
+        recover: document.getElementById("recover"),
         toggleLogs: document.getElementById("toggleLogs"),
         logCard: document.getElementById("logCard"),
         logText: document.getElementById("logText")
@@ -187,6 +189,7 @@
       function showActions(on) {
         elements.retry.classList.toggle("hidden", !on);
         elements.reset.classList.toggle("hidden", !on);
+        elements.recover.classList.toggle("hidden", !on);
       }
 
       function fail(message) {
@@ -286,6 +289,19 @@
         showActions(false);
         setProgress(0, true);
         if (window.DshBoot) window.DshBoot.reset();
+      });
+
+      elements.recover.addEventListener("click", function () {
+        if (!window.confirm("安全模式会把当前 profile 补丁备份为 cordis.patch.yml.bak-<时间戳>，"
+          + "并用默认补丁重启。会话、凭据和已解压的运行时都会保留。继续？")) return;
+        finished = false;
+        started = Date.now();
+        elements.errorCard.classList.add("hidden");
+        elements.phase.classList.remove("failed");
+        elements.phaseText.textContent = "正在恢复 profile…";
+        showActions(false);
+        setProgress(0, true);
+        if (window.DshBoot) window.DshBoot.recover();
       });
 
       window.DshBootPage = {

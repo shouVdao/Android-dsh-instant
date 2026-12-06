@@ -1,0 +1,125 @@
+# The dsh-instant Android bundle patch: the Android surface over the
+# @deepseek-ai/dsh-base + @deepseek-ai/dsh-web-app layers. Applied last, so
+# every row below overrides the Web composition.
+#
+# Patch semantics (vendor/include/src/patch.ts): a row addressed by id overrides
+# exactly the fields it names, and `config` is replaced wholesale, not merged.
+# `insert` appends rows to the root list.
+
+# ── transport: loopback only, OS-assigned port, no browser handoff ──────────
+
+# The Kotlin host owns the socket/port handshake; the webserver only ever binds
+# loopback and lets the kernel pick the port (the host reports it back over the
+# IPC channel).
+- id: webserver
+  config:
+    host: '127.0.0.1'
+    port: 0
+
+# There is no desktop browser to open and no terminal to print a URL to; the
+# Android shell opens the local host itself once the ready frame arrives.
+# `publicUrl` keeps the upstream expression: it evaluates to undefined unless a
+# launcher passes `--public-url`, and the agent context still wants it.
+- id: web-runtime
+  config:
+    publicUrl: !!js ctx.webStartup.publicUrl
+    openBrowser: false
+    printUrl: false
+    surfaceContext: true
+
+# ── host capability adjustments ─────────────────────────────────────────────
+
+# Full-text session search stays off until the first query: defers the
+# node:sqlite import and in-memory handle so Android startup stays quiet.
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: first-search
+
+# Config-only HMR: no filesystem roots are watched on device. Plugin Manager
+# still recomposes after an install/removal; only source watching is dropped.
+- id: hmr
+  config:
+    root: []
+
+# Office tooling needs a desktop Python environment (workspace-dependencies);
+# the Android profile ships no such runtime.
+- id: office-kit
+  disabled: true
+
+# The adaptive picker probes the host display for a native chooser. Android has
+# no host display: pin the browse interaction (host backend + client surface)
+# instead, so the directory flow stays available inside the Web UI.
+- id: directory-picker
+  disabled: true
+
+# ── sandbox: disable the desktop provider, pin the Android policy ──────────
+#
+# `@deepseek-ai/dsh-sandbox-local` cannot serve Android: PLATFORM_CHAINS has no
+# 'android' entry, so every confined call fails closed with
+# `sandbox-local: no usable backend`. Both providers would also claim the same
+# `sandbox` service, so this row must be off before the Android one is inserted.
+- id: sandbox
+  name: '@deepseek-ai/dsh-sandbox-local'
+  disabled: true
+
+# The base bundle pins `workspaceRoot: process.cwd()`, which on Android is the
+# runtime install tree, not an agent workspace. The host chdirs into
+# `<filesDir>/workspaces/default` at boot (host-bootstrap.mjs), and this override
+# makes that explicit for the session-less path.
+- id: sandbox-policy
+  name: '@deepseek-ai/dsh-sandbox-policy'
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js (process.env.DSH_HOME ?? '').replace(/\/dsh-home$/, '/workspaces/default')
+
+# ── dsh-instant rows ────────────────────────────────────────────────────────
+
+- insert:
+    # Browse backend + its client surface: the pinned directory-picker pair.
+    - id: dsh-instant-directory-picker-browse
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+
+    - id: dsh-instant-ui-directory-picker-browse
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+
+    # ── task 07: Android sandbox + shell ──
+    # Landlock-or-fail-closed Provider for the DSH sandbox service. `fallback:
+    # approval` on the real device (probe exit 125): the refusal message names
+    # the danger-full-access escalation path, and nothing runs unconfined.
+    # `strict` would only make every confined call fail without that advice.
+    - id: dsh-instant-sandbox-android
+      name: '@dsh-instant/dsh-sandbox-android'
+      config:
+        fallback: approval
+
+    # Shell integration (PATH/tool links, exec environment) shared by the
+    # capability host.
+    - id: dsh-instant-android-shell
+      name: '@dsh-instant/dsh-android-shell'
+
+    # ── task 08: Android capability seam ──
+    # Service definition (`android`), IPC Provider, and the notification
+    # consumer. The bridge connects to the Kotlin capability host over the
+    # app-private socket; until it is ready these rows stay pending, so the
+    # rest of the profile boots unchanged.
+    - id: dsh-instant-android
+      name: '@dsh-instant/dsh-android'
+
+    - id: dsh-instant-android-bridge
+      name: '@dsh-instant/dsh-android-bridge'
+
+    - id: dsh-instant-android-notifications
+      name: '@dsh-instant/dsh-android-notifications'
+
+    # ── task 09 slot: remote hosts ──
+    # Frontend for connecting the app to a remote DSH host. Fill in when the
+    # package exists; keep the id and package name stable.
+    # - id: dsh-instant-remote-hosts
+    #   name: '@dsh-instant/dsh-remote-hosts'
+
+    # ── task 10 slot: dsh-android-ui ──
+    # Native-feeling Android shell/UX layer (dsh.client rows). Fill in when the
+    # package exists; keep the id and package name stable.
+    # - id: dsh-instant-android-ui
+    #   name: '@dsh-instant/dsh-android-ui'

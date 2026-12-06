@@ -16,6 +16,7 @@ object RuntimeContract {
     /** Process-local intent actions the service understands. */
     const val ACTION_START: String = "dev.dshinstant.app.runtime.action.START"
     const val ACTION_STOP: String = "dev.dshinstant.app.runtime.action.STOP"
+    const val ACTION_RESTART: String = "dev.dshinstant.app.runtime.action.RESTART"
     const val ACTION_RESET: String = "dev.dshinstant.app.runtime.action.RESET"
 
     /** Notification channel and id of the foreground service. */
@@ -29,11 +30,16 @@ object RuntimeContract {
     const val MSG_STOP: Int = 4
     const val MSG_RESET: Int = 5
     const val MSG_LOGS: Int = 6
+    const val MSG_RESTART: Int = 7
+    const val MSG_RECOVER_PROFILE: Int = 8
 
     /** Service → client. */
     const val MSG_STATE: Int = 101
     const val MSG_LOG_TAIL: Int = 102
-    const val MSG_LOGIN_URL: Int = 103
+    const val MSG_AUTH_SESSION: Int = 103
+
+    /** Reply to [MSG_RECOVER_PROFILE]: the backup path, or empty when there was nothing to back up. */
+    const val MSG_PROFILE_RECOVERED: Int = 104
 
     /** Key of the state payload inside a [MSG_STATE] bundle. */
     const val EXTRA_STATE: String = "state"
@@ -41,6 +47,11 @@ object RuntimeContract {
     /** Key of the log payload inside a [MSG_LOG_TAIL] bundle. */
     const val EXTRA_LOGS: String = "logs"
 
-    /** Key of the one-shot sign-in URL inside a [MSG_LOGIN_URL] bundle. */
-    const val EXTRA_LOGIN_URL: String = "loginUrl"
+    /** Keys of the in-memory loopback auth session inside a [MSG_AUTH_SESSION] bundle. */
+    const val EXTRA_AUTH_HOST: String = "authHost"
+    const val EXTRA_AUTH_PORT: String = "authPort"
+    const val EXTRA_AUTH_CREDENTIAL: String = "authCredential"
+
+    /** Key of the backup path inside a [MSG_PROFILE_RECOVERED] bundle; empty when nothing moved. */
+    const val EXTRA_PROFILE_BACKUP: String = "profileBackup"
 }

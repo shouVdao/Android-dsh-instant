@@ -27,6 +27,9 @@ internal class BootLoadingPage(private val context: Context) {
         /** User tapped 重置运行时. */
         fun reset()
 
+        /** User tapped 安全模式恢复 (task 06 §3). */
+        fun recover()
+
         /** The log panel was opened. */
         fun requestLogs()
     }
@@ -38,6 +41,9 @@ internal class BootLoadingPage(private val context: Context) {
 
         @JavascriptInterface
         fun reset() = bridge.reset()
+
+        @JavascriptInterface
+        fun recover() = bridge.recover()
 
         @JavascriptInterface
         fun requestLogs() = bridge.requestLogs()

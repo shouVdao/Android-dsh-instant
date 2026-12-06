@@ -66,8 +66,13 @@ const KEY_FILES = [
   'worker.js',
   'android/host-bootstrap.mjs',
   'android/preload.mjs',
+  'android/android-auth.patch.yml',
+  'android/dsh-android-auth/index.js',
   'node_modules/@deepseek-ai/dsh/package.json',
   'node_modules/@deepseek-ai/dsh/lib/bin.js',
+  'node_modules/@dsh-instant/dsh-android-app/package.json',
+  'node_modules/@dsh-instant/dsh-android-app/cordis.patch.yml',
+  'node_modules/@dsh-instant/dsh-android-auth/package.json',
 ]
 
 /** CLI surface of the packer. */
@@ -616,11 +621,190 @@ function stageAndroidScripts(stage) {
   const target = path.join(stage, 'android')
   makeDir(target)
   for (const name of fs.readdirSync(source)) {
-    if (!name.endsWith('.mjs')) continue
+    if (!name.endsWith('.mjs') && !name.endsWith('.yml')) continue
     fs.copyFileSync(path.join(source, name), path.join(target, name))
   }
-  for (const required of ['host-bootstrap.mjs', 'preload.mjs']) {
+  for (const required of ['host-bootstrap.mjs', 'preload.mjs', 'android-auth.patch.yml']) {
     if (!fs.existsSync(path.join(target, required))) fail(`runtime-builder/android/${required} is missing`)
+  }
+  // Stage the compiled `@dsh-instant/dsh-android-auth` Cordis plugin beside the bootstrap.
+  const authPkgRoot = path.join(ROOT, 'packages', 'dsh-android-auth')
+  const authDist = path.join(authPkgRoot, 'dist')
+  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const buildResult = run(pnpmCmd, ['--filter', '@dsh-instant/dsh-android-auth', 'run', 'build'], { cwd: ROOT })
+  if (buildResult.status !== 0) {
+    fail(`failed to build @dsh-instant/dsh-android-auth:\n${buildResult.stdout}\n${buildResult.stderr}`)
+  }
+  const authTarget = path.join(target, 'dsh-android-auth')
+  removeTree(authTarget)
+  makeDir(authTarget)
+  for (const entry of fs.readdirSync(authDist)) {
+    if (!entry.endsWith('.js')) continue
+    fs.copyFileSync(path.join(authDist, entry), path.join(authTarget, entry))
+  }
+  if (!fs.existsSync(path.join(authTarget, 'index.js'))) {
+    fail('packages/dsh-android-auth/dist/index.js is missing after build')
+  }
+}
+
+/**
+ * Workspace packages the Android profile resolves from the runtime, hoisted at
+ * `stage/node_modules/@dsh-instant/<name>`.
+ *
+ * A profile bundle is resolved from the installation anchor (app-boot walks
+ * `node_modules` up from `@deepseek-ai/dsh/package.json`), and the rows a bundle
+ * patch declares resolve through the same chain (`ResolutionService` anchors a
+ * row at its declaring manifest). Hoisting every local package here therefore
+ * makes both `dsh.profile.bundles` and every `@dsh-instant/*` row load offline,
+ * with no pnpm install in the profile and no workspace link on the device.
+ *
+ * `examples/plugin-e2e-canary` is deliberately absent: the canary is a
+ * third-party plugin installed through Plugin Manager at test time and must
+ * never ship inside the APK/runtime.
+ */
+const LOCAL_PACKAGES = [
+  { name: '@dsh-instant/dsh-android-app', directory: 'bundle-android-app' },
+  { name: '@dsh-instant/dsh-android-auth', directory: 'dsh-android-auth' },
+  // Runtime dependency of the bridge (`workspace:*` does not exist on device), so
+  // it must be hoisted beside the plugins or Node resolves nothing at import time.
+  { name: '@dsh-instant/android-protocol', directory: 'android-protocol' },
+  // Task 07/08 implementation packages: staged when they build, skipped with a
+  // warning otherwise so a runtime image can be produced while those tasks are
+  // still in flight (see LEAD TODO in docs/tasks/06-implementation-notes.md).
+  { name: '@dsh-instant/dsh-sandbox-android', directory: 'dsh-sandbox-android', optional: true },
+  { name: '@dsh-instant/dsh-android-shell', directory: 'dsh-android-shell', optional: true },
+  { name: '@dsh-instant/dsh-android', directory: 'dsh-android', optional: true },
+  { name: '@dsh-instant/dsh-android-bridge', directory: 'dsh-android-bridge', optional: true },
+  { name: '@dsh-instant/dsh-android-notifications', directory: 'dsh-android-notifications', optional: true },
+]
+
+/**
+ * Hash the local packages that get staged into the runtime, so a source or
+ * bundle-patch edit invalidates the cached archive.
+ *
+ * The archive identity otherwise only covers the lock, the ABI, and the
+ * `runtime-builder/android` scripts; without this digest a rebuilt
+ * `packages/bundle-android-app/cordis.patch.yml` (or a rebuilt stub) would be
+ * reported "up to date" and the stale copy inside the archive would ship.
+ * `node_modules` is skipped (workspace links, not sources); everything else
+ * under the package root is hashed by relative path, so deletes and renames
+ * change the digest too.
+ * @returns a hex sha256 over every local package file.
+ */
+function localFingerprint() {
+  const hash = createHash('sha256')
+  const walk = (root, relative) => {
+    const entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true })
+      .sort((left, right) => left.name.localeCompare(right.name))
+    for (const entry of entries) {
+      const next = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (entry.name === 'node_modules') continue
+      if (entry.isDirectory()) walk(root, next)
+      else if (entry.isFile()) {
+        hash.update(next)
+        hash.update(fs.readFileSync(path.join(root, next)))
+      }
+    }
+  }
+  for (const { directory } of LOCAL_PACKAGES) {
+    const packageRoot = path.join(ROOT, 'packages', directory)
+    hash.update(directory)
+    walk(packageRoot, '')
+  }
+  return hash.digest('hex')
+}
+
+/**
+ * Build and stage the `@dsh-instant/*` workspace packages into the runtime's
+ * hoisted `node_modules`.
+ * @param stage - staged runtime root.
+ * @returns the staged package names.
+ */
+function stageLocalPackages(stage) {
+  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const modules = path.join(stage, 'node_modules', '@dsh-instant')
+  makeDir(modules)
+  const staged = []
+  for (const { name, directory, optional = false } of LOCAL_PACKAGES) {
+    const packageRoot = path.join(ROOT, 'packages', directory)
+    const manifestPath = path.join(packageRoot, 'package.json')
+    if (!fs.existsSync(manifestPath)) fail(`local package ${name} is missing at ${packageRoot}`)
+    const manifest = readJson(manifestPath)
+    if (typeof manifest.scripts?.build === 'string') {
+      const result = run(pnpmCmd, ['--filter', name, 'run', 'build'], { cwd: ROOT })
+      if (result.status !== 0) {
+        const detail = `failed to build ${name}:\n${result.stdout}\n${result.stderr}`
+        if (!optional) fail(detail)
+        process.stderr.write(`pack-dsh: warning: ${detail}\n`)
+        process.stderr.write(`pack-dsh: warning: ${name} left out of the runtime; its profile row will not resolve until it builds\n`)
+        continue
+      }
+    }
+    const target = path.join(modules, name.slice(name.lastIndexOf('/') + 1))
+    removeTree(target)
+    makeDir(target)
+    fs.copyFileSync(manifestPath, path.join(target, 'package.json'))
+    const dist = path.join(packageRoot, 'dist')
+    if (fs.existsSync(dist)) fs.cpSync(dist, path.join(target, 'dist'), { recursive: true })
+    // JSON Schema files are read at runtime via `new URL('../schema/…', import.meta.url)`.
+    const schema = path.join(packageRoot, 'schema')
+    if (fs.existsSync(schema)) fs.cpSync(schema, path.join(target, 'schema'), { recursive: true })
+    const patch = path.join(packageRoot, 'cordis.patch.yml')
+    if (fs.existsSync(patch)) fs.copyFileSync(patch, path.join(target, 'cordis.patch.yml'))
+    const isBundle = manifest.dsh?.bundle !== undefined
+    if (isBundle) {
+      if (!fs.existsSync(path.join(target, 'cordis.patch.yml'))) fail(`${name} declares dsh.bundle but ships no cordis.patch.yml`)
+    } else {
+      const entry = path.join(target, 'dist', 'index.js')
+      if (!fs.existsSync(entry)) {
+        if (optional) {
+          removeTree(target)
+          process.stderr.write(`pack-dsh: warning: ${name} produced no dist/index.js; left out of the runtime\n`)
+          continue
+        }
+        fail(`${name} has no dist/index.js after build`)
+      }
+    }
+    staged.push(name)
+    stageDeclaredModules(stage, packageRoot, manifest)
+  }
+  process.stdout.write(`staged local packages: ${staged.join(', ')}\n`)
+  return staged
+}
+
+/**
+ * Hoist the runtime dependencies a staged `@dsh-instant/*` package declares into
+ * the device tree. `workspace:*` links do not survive packing, and the host
+ * runtime only ships its own dependency closure, so anything plain (ajv,
+ * ajv-formats, …) would otherwise fail at import time on the device.
+ * @param stage - staged runtime root.
+ * @param packageRoot - workspace package that is being staged.
+ * @param manifest - that package's manifest.
+ */
+function stageDeclaredModules(stage, packageRoot, manifest) {
+  const queue = []
+  const pending = Object.keys(manifest.dependencies ?? {})
+    .filter((name) => !name.startsWith('@dsh-instant/'))
+    .filter((name) => !String(manifest.dependencies[name]).startsWith('workspace:'))
+  for (const name of pending) queue.push({ name, from: packageRoot })
+  const seen = new Set()
+  while (queue.length > 0) {
+    const { name, from } = queue.shift()
+    if (seen.has(name)) continue
+    seen.add(name)
+    const target = path.join(stage, 'node_modules', name)
+    if (fs.existsSync(target)) continue
+    const installed = path.join(from, 'node_modules', name)
+    if (!fs.existsSync(installed)) {
+      fail(`cannot stage runtime dependency ${name}: not installed under ${from}`)
+    }
+    const source = fs.realpathSync(installed)
+    fs.cpSync(source, target, { recursive: true, dereference: true })
+    const dependencyManifest = readJson(path.join(source, 'package.json'))
+    for (const child of Object.keys(dependencyManifest.dependencies ?? {})) {
+      if (child.startsWith('@dsh-instant/')) continue
+      if (!fs.existsSync(path.join(stage, 'node_modules', child))) queue.push({ name: child, from: source })
+    }
   }
 }
 
@@ -663,6 +847,7 @@ function packArchive(stage, options) {
     destPlatform: target.destOs,
     destCpu: target.destCpu,
     buildTimestamp: new Date().toISOString(),
+    localPackages: options.local,
     sha256: treeDigest(stagedFiles.map((name) => [name, { data: fs.readFileSync(path.join(stage, name)) }])),
     counts,
     entry: {
@@ -711,13 +896,20 @@ function isFresh(artifactPath, options) {
   if (manifest.pnpmVersion !== options.lock.pnpm.version) return false
   if (manifest.abi !== options.abi) return false
   for (const name of fs.readdirSync(path.join(HERE, 'android'))) {
-    if (!name.endsWith('.mjs')) continue
+    if (!name.endsWith('.mjs') && !name.endsWith('.yml')) continue
     const source = path.join(HERE, 'android', name)
     const expected = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
     const recorded = manifest.files?.[`android/${name}`]
-    if (recorded === undefined) return false
-    if (recorded !== expected) return false
+    const recordedHash = typeof recorded === 'string' ? recorded : recorded?.sha256
+    if (recordedHash === undefined || recordedHash !== expected) return false
   }
+  const authIndex = path.join(ROOT, 'packages', 'dsh-android-auth', 'dist', 'index.js')
+  if (!fs.existsSync(authIndex)) return false
+  const authExpected = createHash('sha256').update(fs.readFileSync(authIndex)).digest('hex')
+  const authRecorded = manifest.files?.['android/dsh-android-auth/index.js']
+  const authRecordedHash = typeof authRecorded === 'string' ? authRecorded : authRecorded?.sha256
+  if (authRecordedHash === undefined || authRecordedHash !== authExpected) return false
+  if (manifest.localPackages !== options.local) return false
   return parsed.artifact?.sha256 === sha256File(artifactPath)
 }
 
@@ -793,6 +985,8 @@ function verifyArchive(artifactPath, options) {
     'pnpm.mjs',
     'android/host-bootstrap.mjs',
     'android/preload.mjs',
+    'android/android-auth.patch.yml',
+    'android/dsh-android-auth/index.js',
     'node_modules/@deepseek-ai/dsh/lib/bin.js',
   ]
   for (const name of required) {
@@ -804,6 +998,9 @@ function verifyArchive(artifactPath, options) {
     if (/\.map$/.test(name)) problems.push(`source map survived the prune: ${name}`)
     else if (name.startsWith('node_modules/.bin/')) problems.push(`bin shim survived the prune: ${name}`)
     else if (isForeignPrebuild(name, target.platformMarkers)) problems.push(`foreign prebuild survived the prune: ${name}`)
+    // The canary is a third-party plugin installed through Plugin Manager at
+    // test time; it must never ship inside the runtime.
+    else if (name.includes('plugin-e2e-canary')) problems.push(`canary example leaked into the runtime: ${name}`)
   }
 
   // The packaged pnpm bundle has to be loadable by the target Node; a syntax
@@ -863,6 +1060,7 @@ async function build(options) {
     stagePnpm(await fetchPnpm(lock), stage)
   }
   stageAndroidScripts(stage)
+  stageLocalPackages(stage)
 
   const savings = prune(stage, { lock, target })
   let prunedBytes = 0
@@ -882,7 +1080,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2))
   const { lock, target } = loadIdentity(options)
   const artifactPath = path.join(HERE, 'out', 'android-assets', 'runtime', `dsh-runtime-${options.abi}.zip`)
-  const identity = { ...options, lock, target }
+  const identity = { ...options, lock, target, local: localFingerprint() }
   const fresh = options.rebuild ? false : isFresh(artifactPath, identity)
 
   if (!options.verify) {

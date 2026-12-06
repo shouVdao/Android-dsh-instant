@@ -117,6 +117,8 @@ class MainActivity : Activity() {
 
         override fun reset() = runtime.reset()
 
+        override fun recover() = runtime.recoverProfile()
+
         override fun requestLogs() = runtime.requestLogs()
     }
 
@@ -156,6 +158,15 @@ class MainActivity : Activity() {
         runtime.onLogs = { lines ->
             val view = web
             if (view != null && bootPageVisible) bootPage.pushLogs(view, lines)
+        }
+        runtime.onProfileRecovered = { backup ->
+            toast(
+                if (backup == null) {
+                    getString(R.string.toast_profile_recovered_no_backup)
+                } else {
+                    getString(R.string.toast_profile_recovered, backup)
+                },
+            )
         }
         // Binding only reads the current state; the start on a cold launch happens below.
         runtime.connect()

@@ -1,0 +1,29 @@
+{
+  "name": "@dsh-instant/dsh-android-app",
+  "version": "0.1.0-alpha.0",
+  "description": "Android application bundle: the dsh-instant profile layer over @deepseek-ai/dsh-base and @deepseek-ai/dsh-web-app.",
+  "private": false,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "dist"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@dsh-instant/dsh-android": "workspace:*",
+    "@dsh-instant/dsh-android-auth": "workspace:*",
+    "@dsh-instant/dsh-android-bridge": "workspace:*",
+    "@dsh-instant/dsh-android-notifications": "workspace:*",
+    "@dsh-instant/dsh-android-shell": "workspace:*",
+    "@dsh-instant/dsh-sandbox-android": "workspace:*"
+  }
+}

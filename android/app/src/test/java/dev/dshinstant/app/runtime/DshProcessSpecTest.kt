@@ -41,10 +41,10 @@ class DshProcessSpecTest {
         assertEquals(paths.current, spec.workingDirectory)
 
         val arguments = command.drop(6)
-        assertTrue("--socket ${paths.socketName}" in joinPair(arguments, "--socket"))
-        assertTrue("--socket-kind abstract" in joinPair(arguments, "--socket-kind"))
-        assertTrue("--login-file ${paths.loginUrl.absolutePath}" in joinPair(arguments, "--login-file"))
-        assertTrue("--profile web" in joinPair(arguments, "--profile"))
+        assertTrue("--socket ${paths.hostSocketFile.absolutePath}" in joinPair(arguments, "--socket"))
+        assertTrue("--socket-kind filesystem" in joinPair(arguments, "--socket-kind"))
+        assertFalse(arguments.contains("--login-file"))
+        assertTrue("--profile android" in joinPair(arguments, "--profile"))
         assertTrue("--host 127.0.0.1" in joinPair(arguments, "--host"))
         assertTrue("--port 0" in joinPair(arguments, "--port"))
         assertEquals("--deadline-ms 240000", joinPair(arguments, "--deadline-ms"))
@@ -64,6 +64,8 @@ class DshProcessSpecTest {
         assertTrue(environment.getValue("PATH").startsWith(paths.envBin.absolutePath))
         assertEquals(nativeLibraryDir.absolutePath, environment["DSH_NATIVE_LIB_DIR"])
         assertEquals(paths.current.absolutePath, environment["DSH_RUNTIME_DIR"])
+        assertEquals(File(paths.envBin, "node").absolutePath, environment["DSH_NODE_BIN"])
+        assertEquals(paths.capabilitySocketFile.absolutePath, environment["DSH_ANDROID_CAPABILITY_SOCKET"])
     }
 
     @Test

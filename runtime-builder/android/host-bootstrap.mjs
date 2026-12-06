@@ -1,50 +1,49 @@
 /**
- * Entry point of the packaged DSH host process.
+ * Entry point of the packaged DSH host process (Task 05 loopback auth handshake).
  *
- * The Android app never talks to Node over HTTP to find out what happened: it
- * listens on a private AF_UNIX socket and this script reports lifecycle state
- * there as JSON lines, using the frames defined in
- * `packages/android-protocol/src/host-auth.ts` (`starting`, `ready`, `fatal`,
- * `shutdown`, `shutdown-complete`). That keeps the handshake identical to the
- * one task 05 will extend with the real credential exchange.
+ * The Android shell creates a private UID-restricted Unix domain socket
+ * (`0700` directory + `0600` socket file) and spawns this script:
  *
- * Startup sequence:
- *
- * 1. connect to the socket and send `starting`;
- * 2. boot the upstream CLI in-process through its public entry point
- *    (`@deepseek-ai/dsh/lib/bin.js` → `runCli()`), which keeps the whole
- *    published tree unmodified — no fork, no copy of its argument parsing;
- * 3. wait for the web bundle's readiness line, publish the port as `ready`;
- * 4. keep running until the shell sends `shutdown`.
- *
- * The upstream readiness line carries the one-shot sign-in URL (`?token=…`).
- * That token must not reach the log ring, and the protocol frame has no field
- * for it, so it is handed to the shell through a private 0600 file next to the
- * socket (`login.url`, written with a temp file + rename so it is never seen
- * half-written). Task 05 replaces this channel with the `auth-credential` frame
- * and loopback cookie injection.
- *
- * Usage (all paths resolved by `DshProcess`):
- *
- * ```
- * node --expose-internals --max-old-space-size=320 \
- *   --import <runtime>/android/preload.mjs \
- *   <runtime>/android/host-bootstrap.mjs \
- *   --socket <abstract-name> --socket-kind abstract --login-file <filesDir>/runtime-env/ipc/login.url \\
- *   --profile web --host 127.0.0.1 --port 0
- * ```
+ * 1. Connect to the private socket and attach the single-use credential receiver
+ *    BEFORE publishing `starting`.
+ * 2. Emit `starting` (`protocolVersion: 1`, `pid`, `startedAt`, `runtimeVersion`).
+ * 3. Receive exactly one `auth-credential` frame containing the shell's 256-bit
+ *    CSPRNG credential (never passed via argv, env, URL, or disk file).
+ *    Malformed credentials, duplicate credentials, or parent disconnect abort
+ *    activation and exit non-zero.
+ * 4. Boot the upstream `@deepseek-ai/dsh` Android profile via `runProfile` with
+ *    the `android-auth.patch.yml` overlay (disabling `authentication-token`),
+ *    strictly bound to `127.0.0.1` + OS-assigned port (`0`). The bundled pnpm
+ *    is handed to the profile as a `packageManager` fact (command = the
+ *    packaged Node binary, args = the packaged `pnpm.mjs`), so Plugin Manager
+ *    never needs a system pnpm; its store and cache stay under `$DSH_HOME`.
+ * 5. Mount `@dsh-instant/dsh-android-auth` on `ctx` to create the owner Peer
+ *    and register the constant-time `dsh-android-session` Cookie verifier plus
+ *    `/plugins` route authentication guard.
+ * 6. Self-check the registered provider and emit `ready({ host: '127.0.0.1', port })`.
+ * 7. Stay alive until `shutdown` arrives or the parent socket disconnects.
  */
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import net from 'node:net'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** Wire protocol version from `packages/android-protocol/src/errors.ts`. */
-const PROTOCOL_VERSION = 1
+import * as AndroidAuth from './dsh-android-auth/index.js'
+import {
+  ANDROID_SESSION_COOKIE_NAME,
+  AndroidAuthHandshakeEnd,
+  createSocketFrameChannel,
+  HOST_AUTH_PROTOCOL_VERSION,
+  receiveAndroidCredential,
+} from './dsh-android-auth/index.js'
 
-/** Default budget for reaching the readiness line before the boot counts as failed. */
+/** Default budget for reaching readiness before the boot counts as failed. */
 const DEFAULT_DEADLINE_MS = 240_000
+
+/** Budget for the shell to answer `starting` with `auth-credential`. */
+const CREDENTIAL_HANDSHAKE_TIMEOUT_MS = 30_000
 
 /** Read `--name value` pairs the shell passes on the command line. */
 function parseArguments(argv) {
@@ -67,7 +66,7 @@ function parseArguments(argv) {
 const options = parseArguments(process.argv.slice(2))
 const socketPath = options.get('socket') ?? ''
 const socketKind = options.get('socket-kind') ?? 'filesystem'
-const profile = options.get('profile') ?? 'web'
+const profile = options.get('profile') ?? 'android'
 const host = options.get('host') ?? '127.0.0.1'
 const port = options.get('port') ?? '0'
 const deadlineMs = Number(options.get('deadline-ms') ?? DEFAULT_DEADLINE_MS)
@@ -82,121 +81,62 @@ if (socketKind !== 'abstract' && socketKind !== 'filesystem') {
   process.exit(2)
 }
 
-/**
- * The address Node connects to.
- *
- * Android's `LocalServerSocket` only binds abstract-namespace names (the
- * platform API has no `LocalSocketAddress` constructor), so `DshProcess` passes
- * `--socket-kind abstract` and the first NUL byte turns the same string into an
- * abstract address.
- */
-const socketAddress = socketKind === 'abstract' ? `\u0000${socketPath}` : socketPath
+// Task 05 §3: never allow wildcard or non-loopback binds on the local Android host.
+if (host !== '127.0.0.1') {
+  process.stderr.write('dsh-host-bootstrap: --host must be 127.0.0.1\n')
+  process.exit(2)
+}
 
-/** File that carries the one-shot sign-in URL to the shell (task 04 bridge). */
-const loginFile = options.get('login-file') ?? join(dirname(socketPath), 'login.url')
+const socketAddress = socketKind === 'abstract' ? `\u0000${socketPath}` : socketPath
+const androidAuthPatchPath = fileURLToPath(new URL('./android-auth.patch.yml', import.meta.url))
 
 const startedAt = new Date()
-let readySent = false
 let shuttingDown = false
 let client = null
-/** Text kept for readiness detection so a split write still matches. */
-let detectionBuffer = ''
+let activeCredential = null
+let activeShutdown = null
 
-/**
- * Send one protocol frame.
- * @param frame - JSON-serialisable frame with a `type` discriminator.
- */
+/** Scrub any accidental secret appearance from stdout/stderr as defense-in-depth. */
+function redact(text) {
+  let out = text.replaceAll(/(token=)[A-Za-z0-9._~+/=-]+/g, '$1<redacted>')
+  out = out.replaceAll(/(dsh-android-session=)[A-Za-z0-9._~+/=-]+/g, '$1<redacted>')
+  if (activeCredential !== null && out.includes(activeCredential)) {
+    out = out.replaceAll(activeCredential, '<redacted>')
+  }
+  return out
+}
+
+function installStreamRedaction() {
+  const wrap = (stream) => {
+    const original = stream.write.bind(stream)
+    stream.write = function redactedWrite(chunk, encoding, callback) {
+      const text = typeof chunk === 'string'
+        ? chunk
+        : Buffer.isBuffer(chunk)
+          ? chunk.toString('utf8')
+          : String(chunk)
+      return original(redact(text), encoding, callback)
+    }
+  }
+  wrap(process.stdout)
+  wrap(process.stderr)
+}
+
+/** Send one JSON-lines protocol frame over the private IPC socket. */
 function send(frame) {
   if (client === null || client.destroyed) return
-  client.write(`${JSON.stringify(frame)}\n`)
+  client.write(`${JSON.stringify({ protocolVersion: HOST_AUTH_PROTOCOL_VERSION, ...frame })}\n`)
 }
 
-/**
- * Report a terminal failure, then exit non-zero so the shell's restart guard
- * sees a crash rather than a silent hang.
- * @param code - fatal code from the protocol's `FATAL_CODES`.
- * @param message - sanitised, single-line explanation.
- */
+/** Report a terminal failure and exit non-zero. */
 function fatal(code, message) {
-  send({ type: 'fatal', code, message: message.replaceAll(/\s+/g, ' ').slice(0, 2000), exitCode: 1 })
-  process.exitCode = 1
-  // Give the socket a turn of the loop to flush the frame before dying.
-  setTimeout(() => process.exit(1), 25)
-}
-
-/** Hide the one-shot token: it must never reach the log ring. */
-function redact(text) {
-  return text.replaceAll(/(token=)[A-Za-z0-9._~+/=-]+/g, '$1<redacted>')
-}
-
-/**
- * Hand the one-shot sign-in URL to the shell.
- *
- * Written with a temporary file and a rename so a reader never observes a
- * partial URL, and with mode 0600 because the URL is a credential.
- * @param url - the readiness URL including its token.
- */
-function publishLoginUrl(url) {
-  const temporary = `${loginFile}.tmp`
-  writeFileSync(temporary, `${url}\n`, { mode: 0o600 })
-  renameSync(temporary, loginFile)
-}
-
-/** Forward child output to the shell's log stream, minus the token. */
-function installStdoutRedaction() {
-  const write = process.stdout.write.bind(process.stdout)
-  process.stdout.write = function interceptedWrite(chunk, encoding, callback) {
-    const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
-    if (!readySent) noteReadiness(text)
-    return write(redact(text), encoding, callback)
-  }
-}
-
-/**
- * Watch the boot output for the web bundle's readiness line.
- * @param text - a freshly written chunk.
- */
-function noteReadiness(text) {
-  detectionBuffer = `${detectionBuffer}${text}`.slice(-8192)
-  const match = /dsh web:\s*(https?:\/\/\S+)/.exec(detectionBuffer)
-  if (match === null) return
-  let url
-  try {
-    url = new URL(match[1])
-  } catch {
-    return
-  }
-  readySent = true
+  if (shuttingDown) return
+  shuttingDown = true
   clearTimeout(deadline)
-  try {
-    publishLoginUrl(match[1])
-  } catch (error) {
-    fatal('READY_UNPUBLISHED', `cannot write ${loginFile}: ${error instanceof Error ? error.message : String(error)}`)
-    return
-  }
-  send({
-    type: 'ready',
-    host: url.hostname,
-    port: Number(url.port),
-    profile,
-    pid: process.pid,
-    capabilities: ['web-ui'],
-  })
-}
-
-/** The upstream CLI must believe it was started as `dsh --profile <name> …`. */
-function installCliArguments() {
-  process.argv = [
-    process.execPath,
-    fileURLToPath(new URL('./host-bootstrap.mjs', import.meta.url)),
-    '--profile',
-    profile,
-    '--no-open',
-    '--host',
-    host,
-    '--port',
-    port,
-  ]
+  const sanitized = redact(message).replaceAll(/\s+/g, ' ').slice(0, 500)
+  send({ type: 'fatal', code, message: sanitized, exitCode: 1 })
+  process.exitCode = 1
+  setTimeout(() => process.exit(1), 30)
 }
 
 /** Version of the packaged runtime, read from the tree this file lives in. */
@@ -209,118 +149,284 @@ function runtimeVersion() {
   }
 }
 
+/**
+ * The profile's `packageManager` fact (upstream `ProfilePnpmInvocation`):
+ * `command` is run with these `args` before Plugin Manager's own arguments, and
+ * `env` applies only to those subprocesses. Handing it to `runProfile` makes
+ * the packaged pnpm authoritative — Plugin Manager's `pnpmCommand` config and
+ * the system PATH are never consulted.
+ *
+ * `command` is the packaged Node binary (`DSH_NODE_BIN` is exported by the
+ * Kotlin host; `process.execPath` is the same binary when the host was spawned
+ * through the runtime's `env/bin/node` link). The store and cache live under
+ * `$DSH_HOME` so nothing is written outside the app's private storage, and
+ * `package_import_method=copy` replaces pnpm's hardlink/clone default: the
+ * runtime tree can be on a different mount than the profile, and hardlinks
+ * across mounts fail or leave the runtime mutable through the store.
+ * @returns the invocation, or undefined when the packaged pnpm is missing.
+ */
+function bundledPackageManager() {
+  const pnpmScript = fileURLToPath(new URL('../pnpm.mjs', import.meta.url))
+  if (!existsSync(pnpmScript)) {
+    process.stderr.write(`dsh-host-bootstrap: packaged pnpm is missing at ${pnpmScript}\n`)
+    return undefined
+  }
+  const command = process.env.DSH_NODE_BIN ?? process.execPath
+  const home = process.env.DSH_HOME ?? ''
+  const env = {
+    npm_config_package_import_method: 'copy',
+    pnpm_config_package_import_method: 'copy',
+    npm_config_update_notifier: 'false',
+    pnpm_config_update_notifier: 'false',
+    npm_config_fund: 'false',
+    pnpm_config_fund: 'false',
+    npm_config_audit: 'false',
+    pnpm_config_audit: 'false',
+  }
+  if (home !== '') {
+    const storeDir = join(home, 'pnpm-store')
+    const cacheDir = join(home, 'pnpm-cache')
+    const stateDir = join(home, 'pnpm-state')
+    for (const dir of [storeDir, cacheDir, stateDir]) mkdirSync(dir, { recursive: true })
+    Object.assign(env, {
+      npm_config_store_dir: storeDir,
+      pnpm_config_store_dir: storeDir,
+      npm_config_cache_dir: cacheDir,
+      pnpm_config_cache_dir: cacheDir,
+      npm_config_cache: cacheDir,
+      npm_config_state_dir: stateDir,
+      pnpm_config_state_dir: stateDir,
+      XDG_CACHE_HOME: join(home, 'cache'),
+      XDG_DATA_HOME: join(home, 'data'),
+      XDG_STATE_HOME: join(home, 'state'),
+      TMPDIR: process.env.TMPDIR ?? join(home, 'tmp'),
+    })
+  }
+  return { command, args: [pnpmScript], env }
+}
+
+/**
+ * Create the shared agent workspace and make it the host's working directory.
+ *
+ * Upstream sandbox policy takes its workspace boundary from the session cwd, and
+ * `runProfile` seeds `profileContext.cwd` from `process.cwd()`; without this the
+ * host would inherit the runtime install directory (read-only app storage) and
+ * every confined tool call would target the wrong tree. On Android `DSH_HOME` is
+ * `<filesDir>/dsh-home`, so the workspace is `<filesDir>/workspaces/default`,
+ * matching the launcher's own layout. Profile and patch paths stay absolute, so
+ * changing the cwd cannot move the profile.
+ * @returns the absolute workspace path now in effect.
+ */
+function enterAgentWorkspace() {
+  const home = process.env.DSH_HOME ?? ''
+  const workspace = home === ''
+    ? resolve(homedir(), 'workspaces', 'default')
+    : resolve(home, '..', 'workspaces', 'default')
+  mkdirSync(workspace, { recursive: true })
+  process.chdir(workspace)
+  return workspace
+}
+
 const deadline = setTimeout(() => {
-  fatal('READY_TIMEOUT', `the host did not report readiness within ${deadlineMs} ms`)
+  fatal('AUTH_FAILED', `the host did not report readiness within ${deadlineMs} ms`)
 }, deadlineMs)
 deadline.unref?.()
 
-/** Boot the upstream CLI and translate its lifecycle into protocol frames. */
+/** Gracefully tear down the booted Cordis tree and reply `shutdown-complete`. */
+async function performShutdown(exitCode, replyFrame) {
+  if (shuttingDown) return
+  shuttingDown = true
+  clearTimeout(deadline)
+  try {
+    if (activeShutdown !== null) {
+      await activeShutdown.shutdown(exitCode)
+    }
+  } catch {
+    // Best-effort disposal; process exits below.
+  }
+  if (replyFrame) {
+    send({
+      type: 'shutdown-complete',
+      exitCode,
+      clean: exitCode === 0,
+      uptimeMs: Date.now() - startedAt.getTime(),
+    })
+  }
+  setTimeout(() => process.exit(exitCode), 30)
+}
+
+/** Connect to the private Unix domain socket owned by the shell. */
+function connectSocket() {
+  return new Promise((resolve, reject) => {
+    const attempt = (remaining) => {
+      const socket = net.createConnection({ path: socketAddress })
+      let opened = false
+      socket.setNoDelay?.(true)
+      socket.once('connect', () => {
+        opened = true
+        client = socket
+        resolve(socket)
+      })
+      socket.once('error', (error) => {
+        if (opened) return
+        socket.destroy()
+        if (remaining > 0) {
+          setTimeout(() => attempt(remaining - 1), 100)
+          return
+        }
+        reject(error)
+      })
+    }
+    attempt(50)
+  })
+}
+
 async function boot() {
-  installCliArguments()
+  let socket
+  try {
+    socket = await connectSocket()
+  } catch (error) {
+    process.stderr.write(`dsh-host-bootstrap: cannot connect to private IPC socket: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(1)
+  }
+
+  const channel = createSocketFrameChannel(socket)
+  const receipt = receiveAndroidCredential(channel, { timeoutMs: CREDENTIAL_HANDSHAKE_TIMEOUT_MS })
+
+  // Listen for `shutdown` frames on the same private channel after credential delivery too.
+  channel.on('message', (frame) => {
+    if (typeof frame === 'object' && frame !== null && frame.type === 'shutdown') {
+      void performShutdown(0, true)
+    }
+  })
+
+  // Emit `starting` ONLY after the credential receiver is already attached.
   const version = runtimeVersion()
   send({
     type: 'starting',
-    protocolVersion: PROTOCOL_VERSION,
     pid: process.pid,
     startedAt: startedAt.toISOString(),
     ...(version === undefined ? {} : { runtimeVersion: version }),
   })
+
+  let credential
   try {
-    const { runCli } = await import('@deepseek-ai/dsh/lib/bin.js')
-    await runCli()
-    // `runCli` resolves as soon as the profile is serving; the listening socket keeps
-    // the event loop alive, so the only correct move is to stay out of the way until the
-    // shell asks for shutdown. Exiting here tore the server down ~100 ms after it became
-    // reachable (device: WebView got `net::ERR_CONNECTION_RESET`).
-    if (readySent) await new Promise(() => {})
-    if (!shuttingDown) {
-      send({ type: 'fatal', code: 'BOOT_FAILED', message: 'the host exited during startup', exitCode: 0 })
-      process.exit(0)
-    }
+    credential = await receipt.credential
+    receipt.signal.throwIfAborted()
   } catch (error) {
-    fatal('BOOT_FAILED', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
-  }
-}
-
-/** Stop on order: answer the frame, then let the process die on its own terms. */
-function handleShutdown(frame) {
-  shuttingDown = true
-  clearTimeout(deadline)
-  const graceMs = Number.isFinite(frame.graceMs) ? Math.max(0, Math.min(Number(frame.graceMs), 4000)) : 3000
-  send({
-    type: 'shutdown-complete',
-    exitCode: 0,
-    clean: true,
-    uptimeMs: Date.now() - startedAt.getTime(),
-  })
-  const terminate = () => {
-    try {
-      process.kill(process.pid, 'SIGTERM')
-    } catch {
-      // Already gone.
-    }
-  }
-  // Let the frame leave the socket buffer first, then ask the runtime to stop
-  // taking work; the hard exit is the backstop for a stuck shutdown.
-  setTimeout(terminate, Math.min(50, graceMs))
-  setTimeout(() => process.exit(0), graceMs)
-}
-
-/** Wire the socket: connect, stream frames in, and detect the shell vanishing. */
-function connect(resolveBoot) {
-  const attempt = (remaining) => {
-    const socket = net.createConnection({ path: socketAddress })
-    let buffer = ''
-    socket.setNoDelay?.(true)
-    socket.on('connect', () => {
-      client = socket
-      resolveBoot()
-    })
-    socket.on('data', (chunk) => {
-      buffer += chunk.toString('utf8')
-      let index = buffer.indexOf('\n')
-      while (index >= 0) {
-        const line = buffer.slice(0, index).trim()
-        buffer = buffer.slice(index + 1)
-        index = buffer.indexOf('\n')
-        if (line === '') continue
-        let frame
-        try {
-          frame = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (frame?.type === 'shutdown') handleShutdown(frame)
-      }
-    })
-    socket.on('error', (error) => {
-      if (shuttingDown) return
-      if (remaining > 0) {
-        setTimeout(() => attempt(remaining - 1), 100)
+    if (error instanceof AndroidAuthHandshakeEnd) {
+      if (error.kind === 'shutdown') {
+        await performShutdown(0, true)
         return
       }
-      fatal('IPC_UNAVAILABLE', `cannot use the shell socket: ${error.message}`)
-    })
-    socket.on('close', () => {
-      if (shuttingDown) return
-      // The foreground service is the owner of this process: if the socket is
-      // gone the shell is gone too, and an orphaned runtime would keep the
-      // WebView running against a port nobody authenticated.
+      if (error.kind === 'timeout') {
+        fatal('AUTH_FAILED', 'timed out waiting for auth-credential from shell')
+        return
+      }
+      // Parent IPC disconnected before credential delivery -> exit non-zero cleanly.
       process.exit(1)
-    })
+    }
+    fatal('AUTH_FAILED', error instanceof Error ? error.message : 'invalid auth-credential handshake')
+    return
   }
-  attempt(50)
+
+  activeCredential = credential
+
+  // Any subsequent protocol violation (duplicate credential) or parent disconnect tears down the host.
+  const onChannelEnd = () => {
+    const reason = receipt.signal.reason
+    if (reason instanceof AndroidAuthHandshakeEnd && reason.kind === 'shutdown') {
+      void performShutdown(0, true)
+      return
+    }
+    if (reason instanceof AndroidAuthHandshakeEnd && reason.kind === 'disconnected') {
+      void performShutdown(1, false)
+      return
+    }
+    fatal('AUTH_FAILED', reason instanceof Error ? reason.message : 'authentication channel aborted')
+  }
+  receipt.signal.addEventListener('abort', onChannelEnd, { once: true })
+  if (receipt.signal.aborted) {
+    onChannelEnd()
+    return
+  }
+
+  // Boot the unmodified upstream profile via `@deepseek-ai/dsh/profile-boot`.
+  const [{ loadLayeredEnv }, { runProfile }] = await Promise.all([
+    import('@deepseek-ai/dsh-app-boot'),
+    import('@deepseek-ai/dsh/profile-boot'),
+  ])
+
+  // The session workspace is the cwd the profile boots in; pinned before the
+  // profile reads `process.cwd()` for `profileContext.cwd`.
+  enterAgentWorkspace()
+
+  const running = await runProfile({
+    environment: loadLayeredEnv('dsh'),
+    profile,
+    patchFiles: [androidAuthPatchPath],
+    args: ['--no-open', '--host', host, '--port', port],
+    packageManager: bundledPackageManager(),
+  })
+  activeShutdown = running.shutdown
+
+  const canPublish = () => !shuttingDown && channel.connected && !receipt.signal.aborted
+  if (!canPublish()) {
+    await performShutdown(1, false)
+    return
+  }
+
+  const { ctx } = running
+  ctx.effect(() => () => {
+    receipt.signal.removeEventListener('abort', onChannelEnd)
+    receipt.dispose()
+    channel.close()
+    activeCredential = null
+  }, 'android-host: auth channel')
+
+  // Mount the Cordis Android authentication provider with the single-use credential.
+  await ctx.plugin(AndroidAuth, { readSecret: () => credential }).await()
+  if (!canPublish()) {
+    await performShutdown(1, false)
+    return
+  }
+
+  // Verify self-admission before announcing readiness.
+  const admission = ctx.connection.authentication.authenticate({
+    headers: { cookie: `${ANDROID_SESSION_COOKIE_NAME}=${credential}` },
+  })
+  if ('rejection' in admission) {
+    fatal('AUTH_FAILED', 'dsh-android-auth provider did not accept its startup credential')
+    return
+  }
+
+  const boundHost = ctx.webServer?.host
+  const boundPort = ctx.webServer?.port
+  if (boundHost !== '127.0.0.1' || typeof boundPort !== 'number' || boundPort < 1024 || boundPort > 65535) {
+    fatal('PORT_BIND_FAILED', `unexpected listener address ${String(boundHost)}:${String(boundPort)}`)
+    return
+  }
+
+  clearTimeout(deadline)
+  send({
+    type: 'ready',
+    host: '127.0.0.1',
+    port: boundPort,
+    profile,
+    pid: process.pid,
+    capabilities: ['web-ui'],
+  })
+
+  // Keep alive while the webserver and IPC socket own the process lifetime.
+  await new Promise(() => {})
 }
 
-installStdoutRedaction()
+installStreamRedaction()
 process.on('uncaughtException', (error) => {
-  fatal('INTERNAL', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
+  fatal('UNKNOWN', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
 })
 process.on('unhandledRejection', (reason) => {
-  fatal('INTERNAL', reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason))
+  fatal('UNKNOWN', reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason))
 })
-process.on('SIGTERM', () => process.exit(0))
-process.on('SIGINT', () => process.exit(0))
 
-await new Promise((resolve) => connect(resolve))
 await boot()

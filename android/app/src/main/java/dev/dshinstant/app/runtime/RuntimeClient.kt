@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import dev.dshinstant.app.security.HostAuthHandshake
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,21 +44,52 @@ class RuntimeClient(context: Context) {
     /** Latest log tail published by the host service. */
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
+    /**
+     * In-memory authenticated loopback session handed from [DshHostService] to the UI process.
+     * Call [wipe] immediately after injecting the HttpOnly cookie into WebView.
+     */
+    class LocalAuthSession(
+        val host: String,
+        val port: Int,
+        credential: CharArray,
+    ) {
+        private val secret: CharArray = credential.copyOf()
+
+        @Volatile
+        private var wiped: Boolean = false
+
+        @Synchronized
+        fun copyCredential(): CharArray? = if (wiped) null else secret.copyOf()
+
+        @Synchronized
+        fun wipe() {
+            if (wiped) return
+            wiped = true
+            HostAuthHandshake.wipe(secret)
+        }
+    }
+
     /** Called on the main thread for every state change. */
     var onState: ((RuntimeState) -> Unit)? = null
 
-    /** Called on the main thread with the one-shot sign-in URL when the host reports `ready`. */
-    var onLoginUrl: ((String) -> Unit)? = null
+    /** Called on the main thread with the loopback session + credential when the host reports `ready`. */
+    var onAuthSession: ((LocalAuthSession) -> Unit)? = null
 
     /** Called on the main thread whenever a new log tail arrives. */
     var onLogs: ((List<String>) -> Unit)? = null
+
+    /**
+     * Called on the main thread with the backup path of a recovered profile patch,
+     * or `null` when safe-mode recovery had no patch to move aside.
+     */
+    var onProfileRecovered: ((String?) -> Unit)? = null
 
     /** Whether the service is bound right now. */
     var isBound: Boolean = false
         private set
 
-    /** One-shot sign-in URL of the last `ready`, consumed by the activity to open the UI. */
-    var loginUrl: String? = null
+    /** Latest authenticated session, wiped immediately on consumption or stop/restart. */
+    var authSession: LocalAuthSession? = null
         private set
 
     /** Messenger of the bound service, null while unbound. */
@@ -115,12 +147,32 @@ class RuntimeClient(context: Context) {
 
     /** Ask the service to stop the host gracefully. */
     fun stop() {
+        wipeAuthSession()
         dispatch(RuntimeContract.ACTION_STOP)
+    }
+
+    /** Ask the service to restart the host with a fresh ephemeral port and fresh credential. */
+    fun restart() {
+        connect()
+        wipeAuthSession()
+        dispatch(RuntimeContract.ACTION_RESTART)
     }
 
     /** Ask the service to stop the host and delete the installed tree. */
     fun reset() {
+        wipeAuthSession()
         dispatch(RuntimeContract.ACTION_RESET)
+    }
+
+    /** Ask the service to recover the Android profile (safe mode) and restart the host. */
+    fun recoverProfile() {
+        send(Message.obtain(null, RuntimeContract.MSG_RECOVER_PROFILE))
+    }
+
+    /** Wipe any in-memory credential cached in this client immediately. */
+    fun wipeAuthSession() {
+        authSession?.wipe()
+        authSession = null
     }
 
     /** Request a fresh log tail; the answer arrives through [logs]. */
@@ -148,19 +200,32 @@ class RuntimeClient(context: Context) {
                 onLogs?.invoke(lines)
             }
 
-            RuntimeContract.MSG_LOGIN_URL -> {
-                val url = message.data.getString(RuntimeContract.EXTRA_LOGIN_URL) ?: return
-                loginUrl = url
-                onLoginUrl?.invoke(url)
+            RuntimeContract.MSG_AUTH_SESSION -> {
+                val host = message.data.getString(RuntimeContract.EXTRA_AUTH_HOST) ?: return
+                val port = message.data.getInt(RuntimeContract.EXTRA_AUTH_PORT, -1)
+                val rawCred = message.data.getCharArray(RuntimeContract.EXTRA_AUTH_CREDENTIAL) ?: return
+                try {
+                    if (host != HostAuthHandshake.LOOPBACK_HOST || port !in 1024..65535) return
+                    val session = LocalAuthSession(host, port, rawCred)
+                    wipeAuthSession()
+                    authSession = session
+                    onAuthSession?.invoke(session)
+                } finally {
+                    HostAuthHandshake.wipe(rawCred)
+                }
+            }
+
+            RuntimeContract.MSG_PROFILE_RECOVERED -> {
+                onProfileRecovered?.invoke(message.data.getString(RuntimeContract.EXTRA_PROFILE_BACKUP))
             }
         }
     }
 
     /** Publish a state to the flow and the listener, always on the main thread. */
     private fun publishState(state: RuntimeState) {
-        // A one-shot login URL belongs to exactly one host boot; a fresh boot must not reuse it.
-        if (state is RuntimeState.Starting || state is RuntimeState.Stopping || state is RuntimeState.NotInstalled) {
-            loginUrl = null
+        // An auth credential belongs to exactly one host boot; wipe it on stop, restart, or failure.
+        if (state !is RuntimeState.Running) {
+            wipeAuthSession()
         }
         _state.value = state
         onState?.invoke(state)

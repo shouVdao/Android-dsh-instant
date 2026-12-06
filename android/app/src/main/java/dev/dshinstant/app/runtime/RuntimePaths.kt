@@ -42,11 +42,17 @@ internal class RuntimePaths(val filesDir: File) {
     /** PID of the running host process, so a stale PID is never signalled. */
     val hostPid: File = File(env, "host.pid")
 
-    /** One-shot login URL written by the bootstrap with `0600`; task 05 replaces it with `auth-credential`. */
-    val loginUrl: File = File(envIpc, "login.url")
+    /** Private `0600` filesystem `AF_UNIX` socket inside `0700` [envIpc] shared with `host-bootstrap.mjs`. */
+    val hostSocketFile: File = File(envIpc, "host.sock")
 
-    /** Abstract `AF_UNIX` socket name shared with `host-bootstrap.mjs` (`--socket-kind abstract`). */
-    val socketName: String = "dev.dshinstant.host." + Integer.toHexString(filesDir.absolutePath.hashCode())
+    /**
+     * `filesDir/capability-ipc` — unauthenticated same-UID capability channel (task 08).
+     * The server lives in the UI process; the Node host only connects to it.
+     */
+    val capabilityIpc: File = File(filesDir, "capability-ipc")
+
+    /** `0600` `AF_UNIX` socket of the capability channel, exported to Node as `DSH_ANDROID_CAPABILITY_SOCKET`. */
+    val capabilitySocketFile: File = File(capabilityIpc, "capability.sock")
 
     /** Create every directory the installer and the host process need, with the tightest modes. */
     fun prepareDirectories() {
