@@ -17,6 +17,6 @@
     "sync:schemas": "node tooling/sync-schemas.mjs",
     "check:schemas": "node tooling/sync-schemas.mjs --check",
     "check:workflows": "node tooling/check-workflows.mjs",
-    "verify": "pnpm run typecheck && pnpm run test && pnpm run test:tooling && pnpm run check:schemas && pnpm run check:workflows"
+    "verify": "pnpm run build && pnpm run typecheck && pnpm run test && pnpm run test:tooling && pnpm run check:schemas && pnpm run check:workflows"
   }
 }

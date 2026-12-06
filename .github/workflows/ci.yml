@@ -35,6 +35,11 @@ jobs:
           cache: pnpm
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
+      # Workspace packages publish dist/*.d.ts as their types, so dependents
+      # (e.g. dsh-android-notifications -> dsh-android) cannot resolve them on a
+      # fresh checkout until the workspace has been built.
+      - name: Build workspace packages
+        run: pnpm run build
       - name: Typecheck
         run: pnpm run typecheck
       - name: Unit tests
