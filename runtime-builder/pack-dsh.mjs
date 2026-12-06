@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * Build and verify the runtime asset that Android installs into
- * `filesDir/runtime/current/` (task 04, see
- * `docs/tasks/04-runtime-packaging-and-foreground-service.md` §2.1).
+ * `filesDir/runtime/current/`.
  *
  * The asset is a zip archive, not a tarball, because the installer extracts it
  * with `java.util.zip.ZipFile` on the device: that needs no `tar`/`unzip`

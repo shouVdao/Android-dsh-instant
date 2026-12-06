@@ -85,7 +85,7 @@ See [docs/architecture-direction.md](docs/architecture-direction.md) for the ful
 | `android/app/src/main/java/dev/dshinstant/app/` | Thin Kotlin shell organized into `shell/`, `runtime/`, `security/`, `bridge/`, `capability/`, `hosts/`, `ui/`, `update/` |
 | `runtime-builder/` | Reproducible NDK Node 24 build, static toolchain recipes, Alpine rootfs/`tawcroot` builders, and deterministic `@deepseek-ai/dsh` runtime packer (see [runtime-builder/README.md](runtime-builder/README.md)) |
 | `tooling/` | Schema mirror check (`sync-schemas.mjs`), CI 40-char SHA guard (`check-workflows.mjs`), Release APK verification gate (`verify-release-apk.mjs`), and release metadata generator |
-| `docs/` | Architecture decisions, 11 agent task specs (`docs/tasks/`), spike audits (`docs/spikes/`), release runbook ([docs/release.md](docs/release.md)), and real-device acceptance report ([docs/acceptance/task-11-release-report.md](docs/acceptance/task-11-release-report.md)) |
+| `docs/` | Architecture constraints ([architecture-direction.md](docs/architecture-direction.md)), release runbook ([release.md](docs/release.md)), and upstream issue list ([upstream-prs.md](docs/upstream-prs.md)) |
 
 ---
 
@@ -188,7 +188,7 @@ export function apply(ctx) {
 
 ## Measured Device Baseline
 
-Recorded in [docs/acceptance/task-11-release-report.md](docs/acceptance/task-11-release-report.md) on a physical `arm64-v8a` device (Android 16 / API 36, signed Release APK `debuggable=false`, `targetSdk=35`, upstream `@deepseek-ai/dsh@0.2.3-alpha.3` + Node `24.23.0`):
+Measured on a physical `arm64-v8a` device (Android 16 / API 36, signed Release APK `debuggable=false`, `targetSdk=35`, upstream `@deepseek-ai/dsh@0.2.3-alpha.3` + Node `24.23.0`):
 
 | Metric | Measured Result |
 | --- | --- |

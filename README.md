@@ -85,7 +85,7 @@ flowchart TD
 | `android/app/src/main/java/dev/dshinstant/app/` | Kotlin 薄壳，按模块分为 `shell/`、`runtime/`、`security/`、`bridge/`、`capability/`、`hosts/`、`ui/`、`update/` |
 | `runtime-builder/` | Node 24 NDK 构建、静态工具链构建、Alpine rootfs/`tawcroot` 构建与 `@deepseek-ai/dsh` 确定性运行时打包脚本（见 [runtime-builder/README.md](runtime-builder/README.md)） |
 | `tooling/` | Schema 同步（`sync-schemas.mjs`）、CI 40 位 SHA 门禁（`check-workflows.mjs`）、Release APK 安全门禁（`verify-release-apk.mjs`）与发布元数据生成 |
-| `docs/` | 架构定稿、11 份开发任务规范（`docs/tasks/`）、Spike 审计（`docs/spikes/`）、发布手册（[docs/release.md](docs/release.md)）与真机验收报告（[docs/acceptance/task-11-release-report.md](docs/acceptance/task-11-release-report.md)） |
+| `docs/` | 架构定稿（[architecture-direction.md](docs/architecture-direction.md)）、发布手册（[release.md](docs/release.md)）与上游问题清单（[upstream-prs.md](docs/upstream-prs.md)） |
 
 ---
 
@@ -189,7 +189,7 @@ export function apply(ctx) {
 
 ## 真机实测基线
 
-摘自 [docs/acceptance/task-11-release-report.md](docs/acceptance/task-11-release-report.md)（测试机型：物理 `arm64-v8a` 手机，Android 16 / API 36，Release 签名包 `debuggable=false`、`targetSdk=35`，上游 `@deepseek-ai/dsh@0.2.3-alpha.3` + Node `24.23.0`）：
+在物理 `arm64-v8a` 手机（Android 16 / API 36，Release 签名包 `debuggable=false`、`targetSdk=35`，上游 `@deepseek-ai/dsh@0.2.3-alpha.3` + Node `24.23.0`）上实测：
 
 | 指标 | 实测结果 |
 | --- | --- |

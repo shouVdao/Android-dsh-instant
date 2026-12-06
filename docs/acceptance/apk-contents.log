@@ -1,7 +1,0 @@
-APK: android\app\build\outputs\apk\arm64\debug\app-arm64-debug.apk
-bytes: 2449127
-sha256: c0bc5f91977a5eadac355e6bc4bd7713a9a2dfaabee57917c7ccd0e686a28cf3
-entries: 20
-lib entries: 0
-ABIs under lib/: (none)
-dex/native purity: PASS (empty lib/ or arm64-v8a only)

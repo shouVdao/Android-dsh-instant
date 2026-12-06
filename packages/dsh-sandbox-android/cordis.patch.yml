@@ -51,8 +51,7 @@
 #    install directory (`paths.current`), not an agent workspace, so a
 #    session-less workspace-write call would be bounded by the install tree.
 #    Caveat: when a session exists, sandbox-policy uses the session's cwd and
-#    ignores this value — the host must still create sessions in a workspace
-#    (see docs/tasks/07-implementation-notes.md, LEAD TODO 2).
+#    ignores this value — the host must still create sessions in a workspace.
 - id: sandbox-policy
   name: '@deepseek-ai/dsh-sandbox-policy'
   config:

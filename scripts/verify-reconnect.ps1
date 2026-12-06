@@ -45,8 +45,9 @@ param(
     [string]$Serial = '40e91b6f',
     [string]$Package = 'dev.dshinstant.app',
 
-    # Where screenshots go; relative paths resolve against the repository root.
-    [string]$ScreenshotDir = 'docs/spikes/reconnect',
+    # Where screenshots go (kept outside the repository by default); relative
+    # paths resolve against the repository root.
+    [string]$ScreenshotDir = "$env:LOCALAPPDATA\dsh-spike\reconnect",
     [string]$LogFile,
 
     # Tapped only if the page does not recover on its own (portrait layout).

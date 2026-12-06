@@ -5,8 +5,6 @@ dist/
 coverage/
 *.tsbuildinfo
 *.log
-!docs/acceptance/*.log
-!docs/tasks/*.log
 
 # --- Editor / OS ---
 .idea/
@@ -39,10 +37,6 @@ runtime-builder/*/.work/
 runtime-builder/.work/
 android/app/src/debug/jniLibs/
 android/app/src/debug/assets/spike/runtime/
-
-# --- Spike evidence: keep compressed copies only ---
-docs/spikes/*.png
-docs/spikes/reconnect/*.png
 
 # --- Example fixtures: tarballs are build artifacts ---
 examples/*/*.tgz

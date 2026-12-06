@@ -1,6 +1,6 @@
 # DeepSeek Harness → Android 移植：架构方向定稿
 
-> 本文档是 `Android-dsh-instant` 项目的总架构约束。所有开发任务见 [`docs/tasks/README.md`](./tasks/README.md)。
+> 本文档是 `Android-dsh-instant` 项目的总架构约束，任何实现改动都必须满足下列不变量与决策。
 >
 > 参考上游仓库：`C:\Users\33434\Documents\GitHub\deepseek-harness`（只读参考，**禁止 fork**）
 > 经验参考仓库：`C:\dsh go`（仅参考 Android 运行时、前台服务、PRoot/tawc 与安全审计教训，不复用 Flutter UI、JSON 视图协议和引擎补丁）

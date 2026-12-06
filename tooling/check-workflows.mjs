@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Guards the CI security baseline required by docs/tasks/01-repo-scaffold-and-contracts.md:
+ * Guards the CI security baseline:
  *
  *  1. every third-party `uses:` reference is pinned to a 40-hex commit SHA;
  *  2. every workflow declares top-level `permissions:`;
