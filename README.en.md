@@ -208,6 +208,7 @@ Measured on a physical `arm64-v8a` device (Android 16 / API 36, signed Release A
 
 ---
 
-## License
+## License & Brand Asset Notice
 
-Licensed under the [MIT License](LICENSE). Upstream DeepSeek Harness is also licensed under the MIT License.
+- Original source code in this repository is licensed under the [MIT License](LICENSE). Upstream DeepSeek Harness source code is also licensed under the MIT License.
+- **Excluded Brand Assets (Not MIT)**: The Android application launcher icons (`android/app/src/main/res/mipmap-*/ic_launcher*` and `android/app/src/main/res/drawable/ic_launcher_*.xml`) are referenced from the official [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) icon (Copyright © 2026 DeepSeek AI) under upstream's permission for compatible ports/forks. These copyrighted brand assets are **explicitly excluded from this repository's MIT License**; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution and downstream requirements.

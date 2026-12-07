@@ -30,7 +30,7 @@
 
 import fs from 'node:fs'
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, resolve, sep } from 'node:path'
 import { getSystemErrorName } from 'node:util'
 
 /** Names the preload uses so a second evaluation stays side-effect free. */
@@ -177,10 +177,27 @@ export default { rgPath }
     })
   }
 
-  // --- 4. `link(2)` fallback for app-private storage ------------------------
+  // --- 4. `link(2)` and ancestor-dir `open(O_RDONLY)` fallbacks on Android --
+  //
+  // Android SELinux denies both:
+  //   a) `link(2)` inside app-private storage (used by session & attachment stores
+  //      for atomic no-clobber publication -> reproduced via `COPYFILE_EXCL`), and
+  //   b) `open(O_RDONLY)` on system ancestor directories such as `/data/user/0`,
+  //      `/data/user`, `/data`, `/` (mode 0711), which upstream `dsh-attachment-local`
+  //      walks up to `/` inside `ensureDurableHome()` -> `syncDirectory()` when
+  //      persisting uploaded `/file` attachments. Returning a no-op read-only
+  //      handle strictly for unreadable ancestor directories of `DSH_HOME`/`HOME`
+  //      lets durability walks complete while preserving real `EACCES` errors on
+  //      all other paths.
 
-  if (process.platform === 'android') {
+  const enableFsWorkarounds =
+    process.platform === 'android' || process.env.DSH_PRELOAD_TEST_FS === '1'
+
+  if (enableFsWorkarounds) {
     const isDenied = (error) => error?.code === 'EACCES' || error?.code === 'EPERM'
+    const isUnsupportedDirSync = (error) =>
+      error?.code === 'EINVAL' || error?.code === 'EROFS' || isDenied(error)
+
     const linkSync = fs.linkSync.bind(fs)
     fs.linkSync = function androidLinkSync(existingPath, newPath) {
       try {
@@ -199,6 +216,62 @@ export default { rgPath }
         await fs.promises.copyFile(existingPath, newPath, fs.constants.COPYFILE_EXCL)
       }
     }
+
+    const isReadOnlyOpen = (flags) =>
+      flags === undefined || flags === 'r' || flags === fs.constants.O_RDONLY
+
+    const isStrictAncestorOfAppRoot = (targetPath) => {
+      if (typeof targetPath !== 'string' && !(targetPath instanceof URL)) return false
+      let resolvedTarget
+      try {
+        resolvedTarget = resolve(targetPath instanceof URL ? targetPath.pathname : targetPath)
+      } catch {
+        return false
+      }
+      const prefix = resolvedTarget.endsWith(sep) ? resolvedTarget : `${resolvedTarget}${sep}`
+      const roots = [process.env.DSH_HOME, process.env.HOME].filter(
+        (value) => typeof value === 'string' && value.length > 0,
+      )
+      for (const root of roots) {
+        const resolvedRoot = resolve(root)
+        if (resolvedRoot !== resolvedTarget && resolvedRoot.startsWith(prefix)) {
+          return true
+        }
+      }
+      return false
+    }
+
+    const noopDirSyncHandle = () => ({
+      fd: -1,
+      async sync() {},
+      async datasync() {},
+      async close() {},
+      async [Symbol.asyncDispose]() {},
+    })
+
+    const originalOpen = fs.promises.open.bind(fs.promises)
+    fs.promises.open = async function androidOpen(targetPath, flags, mode) {
+      try {
+        const handle = await originalOpen(targetPath, flags, mode)
+        if (isReadOnlyOpen(flags) && typeof handle?.sync === 'function') {
+          const originalSync = handle.sync.bind(handle)
+          handle.sync = async function androidReadOnlySync() {
+            try {
+              return await originalSync()
+            } catch (error) {
+              if (!isUnsupportedDirSync(error)) throw error
+            }
+          }
+        }
+        return handle
+      } catch (error) {
+        if (isDenied(error) && isReadOnlyOpen(flags) && isStrictAncestorOfAppRoot(targetPath)) {
+          return noopDirSyncHandle()
+        }
+        throw error
+      }
+    }
+
     syncBuiltinESMExports()
   }
 }

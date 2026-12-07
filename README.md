@@ -209,6 +209,7 @@ export function apply(ctx) {
 
 ---
 
-## 许可证
+## 许可证与品牌图标声明
 
-本项目基于 [MIT License](LICENSE) 开源。上游 DeepSeek Harness 同样采用 MIT License。
+- 本仓库的原创源代码基于 [MIT License](LICENSE) 开源；上游 DeepSeek Harness 的源代码同样采用 MIT License。
+- **版权图标排除声明（非 MIT）**：Android 应用图标（`android/app/src/main/res/mipmap-*/ic_launcher*` 与 `android/app/src/main/res/drawable/ic_launcher_*.xml`）引用自上游 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的官方图标（Copyright © 2026 DeepSeek AI），依据上游对兼容/复刻项目的引用许可使用，**不包含在本项目的 MIT 开源许可范围内**。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

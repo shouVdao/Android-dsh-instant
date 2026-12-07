@@ -833,6 +833,7 @@ class MainActivity : Activity() {
             pendingFileCallback = callback
             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 type = "*/*"
                 val accepted = params.acceptTypes?.filter { it.isNotBlank() && it != "*/*" }.orEmpty()
                 if (accepted.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, accepted.toTypedArray())

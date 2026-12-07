@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Android-dsh-instant</string>
-    <string name="scaffold_placeholder">Android-dsh-instant scaffold</string>
+    <string name="app_name">dsh instant</string>
+    <string name="scaffold_placeholder">dsh instant scaffold</string>
 
     <string name="host_bar_hosts">主机</string>
     <string name="host_bar_reload">刷新</string>
@@ -58,7 +58,7 @@
     <!-- 本机运行时（任务 04）：前台服务通知与加载页 -->
     <string name="notification_channel_name">本机宿主</string>
     <string name="notification_channel_description">显示本地 DSH 宿主的运行状态；结束后自动消失。</string>
-    <string name="notification_title">Android-dsh-instant</string>
+    <string name="notification_title">dsh instant</string>
     <string name="notification_action_stop">停止</string>
     <string name="notification_text_idle">本机宿主已停止</string>
     <string name="notification_text_starting">本机宿主正在启动</string>
@@ -97,7 +97,7 @@
     <string name="update_downloading">正在下载并校验更新包…</string>
     <string name="update_download_progress">已下载 %1$d%%</string>
     <string name="update_permission_title">需要允许安装应用</string>
-    <string name="update_permission_message">安装包已通过 SHA-256 与签名指纹校验。请在系统设置中允许 Android-dsh-instant 安装应用后返回重试。</string>
+    <string name="update_permission_message">安装包已通过 SHA-256 与签名指纹校验。请在系统设置中允许 dsh instant 安装应用后返回重试。</string>
     <string name="update_permission_open">前往系统设置</string>
     <string name="update_verify_failed_sha">安全校验失败：安装包 SHA-256 不匹配，已立即拒绝并删除损坏文件。</string>
     <string name="update_verify_failed_sig">安全校验失败：安装包签名指纹与当前应用不一致，已拒绝安装并删除文件。</string>
