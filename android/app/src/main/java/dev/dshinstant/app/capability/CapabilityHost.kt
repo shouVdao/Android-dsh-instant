@@ -21,6 +21,7 @@ internal class CapabilityHost(private val context: Context) {
     private val haptics = CapabilityHaptics(context)
     private val device = CapabilityDeviceInfo(context)
     private val staged = StagedFiles(context)
+    private val image = CapabilityImage(context)
     private val sshKeys by lazy { SshKeyStore.createDefault(context.applicationContext ?: context) }
 
     fun dispatch(
@@ -54,6 +55,7 @@ internal class CapabilityHost(private val context: Context) {
         CapabilityContract.METHOD_SSH_KEYS_IMPORT -> sshKeysImport(params)
         CapabilityContract.METHOD_SSH_KEYS_READ -> sshKeysRead(params)
         CapabilityContract.METHOD_SSH_KEYS_DELETE -> sshKeysDelete(params)
+        CapabilityContract.METHOD_IMAGE_PROCESS -> image.process(params)
         else -> throw CapabilityException(
             CapabilityContract.ERROR_UNAVAILABLE,
             "method is not implemented by this host",

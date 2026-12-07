@@ -67,6 +67,7 @@ export class FakeElement {
   rect: FakeRect;
   computed: FakeComputedStyle = { visibility: 'visible', display: 'block', opacity: '1' };
   ownerDocument: FakeDocument | null = null;
+  parentElement: FakeElement | null = null;
 
   constructor(tagName: string, rect: FakeRect = { width: 0, height: 0 }) {
     this.tagName = tagName;
@@ -105,8 +106,11 @@ export class FakeElement {
   }
 
   dispatchEvent(event: FakeEvent): boolean {
+    if (event['target'] === undefined) event['target'] = this;
+    this.ownerDocument?.notifyListeners(event, true);
     this.events.push(event);
     this.ownerDocument?.dispatches.push({ target: this, event });
+    this.ownerDocument?.notifyListeners(event, false);
     return !event.defaultPrevented;
   }
 
@@ -130,17 +134,46 @@ export class FakeHead {
   }
 }
 
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: FakeEvent) => void;
+  readonly capture: boolean;
+}
+
 export class FakeDocument {
   readonly documentElement = new FakeElement('html');
   readonly head = new FakeHead();
   readonly body = new FakeElement('body');
   readonly matches = new Map<string, FakeElement[]>();
   readonly dispatches: DispatchRecord[] = [];
+  readonly listeners: ListenerEntry[] = [];
   activeElement: FakeElement | null = null;
 
   constructor() {
     this.documentElement.ownerDocument = this;
     this.body.ownerDocument = this;
+  }
+
+  addEventListener(type: string, listener: (event: FakeEvent) => void, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const exists = this.listeners.some(
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === capture,
+    );
+    if (!exists) this.listeners.push({ type, listener, capture });
+  }
+
+  removeEventListener(type: string, listener: (event: FakeEvent) => void, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const index = this.listeners.findIndex(
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === capture,
+    );
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+
+  notifyListeners(event: FakeEvent, capture: boolean): void {
+    for (const entry of [...this.listeners]) {
+      if (entry.type === event.type && entry.capture === capture) entry.listener(event);
+    }
   }
 
   querySelectorAll(selector: string): readonly FakeElement[] {
@@ -159,7 +192,9 @@ export class FakeDocument {
   }
 
   dispatchEvent(event: FakeEvent): boolean {
+    this.notifyListeners(event, true);
     this.dispatches.push({ target: this, event });
+    this.notifyListeners(event, false);
     return !event.defaultPrevented;
   }
 

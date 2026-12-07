@@ -11,6 +11,7 @@ The Android application launcher icon assets listed below are derived from the o
 - `android/app/src/main/res/drawable/ic_launcher_background.xml`
 - `android/app/src/main/res/drawable/ic_launcher_foreground.xml`
 - `android/app/src/main/res/drawable/ic_launcher_monochrome.xml`
+- `android/app/src/main/res/drawable/ic_stat_dsh.xml`
 - `android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`
 - `android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`
 - `android/app/src/main/res/mipmap-mdpi/ic_launcher.png`, `ic_launcher_round.png`

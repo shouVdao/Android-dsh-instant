@@ -28,6 +28,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -148,6 +149,15 @@ class MainActivity : Activity() {
 
     /** Last applied Android system night-mode flag. */
     private var isDarkTheme: Boolean = false
+
+    /** Whether a trusted frontend plugin currently owns full-bleed edge-to-edge layout. */
+    private var immersiveWebMode: Boolean = false
+
+    /** Optional system-bar icon polarity override requested by the active frontend plugin (`true` = dark icons). */
+    private var chromeDarkIconsOverride: Boolean? = null
+
+    /** Optional background color override (ARGB) requested by the active frontend plugin to match its backdrop. */
+    private var chromeTopColorOverride: Int? = null
 
     /**
      * Last state the host service reported. The page is reloaded (renderer loss, retry)
@@ -491,7 +501,7 @@ class MainActivity : Activity() {
             loadsImagesAutomatically = true
         }
         configureWebViewDarkMode(view)
-        view.setBackgroundColor(surfaceColor(isDarkTheme))
+        view.setBackgroundColor(chromeTopColorOverride ?: surfaceColor(isDarkTheme))
         view.overScrollMode = View.OVER_SCROLL_NEVER
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
@@ -500,6 +510,7 @@ class MainActivity : Activity() {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(view, false)
         }
+        view.addJavascriptInterface(ShellChromeBridge(), AndroidUiBridge.CHROME_NATIVE_INTERFACE)
         view.webViewClient = shellClient
         view.webChromeClient = shellChrome
         view.setDownloadListener(downloadListener)
@@ -553,6 +564,9 @@ class MainActivity : Activity() {
             currentOrigin!!.trimEnd('/') != nextOrigin.trimEnd('/')
         if (bootPageVisible || clearHistoryOnLoad || switchedOrigin) {
             pendingClearHistory = true
+        }
+        if (bootPageVisible || switchedOrigin) {
+            resetShellChrome()
         }
         if (bootPageVisible) {
             bootPageVisible = false
@@ -618,6 +632,7 @@ class MainActivity : Activity() {
         currentOrigin = null
         pageFailed = false
         reloadWhenOnline = false
+        resetShellChrome()
         bootPage.attach(view, bootBridge)
         bar.render(getString(R.string.host_list_local), deviceOnline)
         view.loadDataWithBaseURL(bootPage.baseUrl(), html, "text/html", "utf-8", null)
@@ -751,6 +766,11 @@ class MainActivity : Activity() {
             pageFailed = false
             lastViewportSignature = null
             bar.render(hostBarName(), deviceOnline)
+            installChromeBridgeShim(view, url)
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            installChromeBridgeShim(view, url)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
@@ -774,6 +794,9 @@ class MainActivity : Activity() {
                 view.clearHistory()
                 pendingClearHistory = false
             }
+            if (!bootPageVisible && !pageFailed) {
+                installChromeBridgeShim(view, url ?: view.url)
+            }
             // A fresh document means the plugin has just installed: re-report the geometry.
             lastViewportSignature = null
             pushPageViewport(view)
@@ -786,6 +809,7 @@ class MainActivity : Activity() {
             if (bootPageVisible) return
             pageFailed = true
             reloadWhenOnline = true
+            resetShellChrome()
             bar.render(hostBarName(), false)
         }
 
@@ -1409,15 +1433,24 @@ class MainActivity : Activity() {
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
                 )
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                if (immersiveWebMode) {
+                    view.setPadding(0, 0, 0, ime.bottom)
+                } else {
+                    view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+                }
             } else {
                 @Suppress("DEPRECATION")
-                view.setPadding(
-                    insets.systemWindowInsetLeft,
-                    insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight,
-                    insets.systemWindowInsetBottom,
-                )
+                if (immersiveWebMode) {
+                    val imeBottom = maxOf(0, insets.systemWindowInsetBottom - insets.stableInsetBottom)
+                    view.setPadding(0, 0, 0, imeBottom)
+                } else {
+                    view.setPadding(
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight,
+                        insets.systemWindowInsetBottom,
+                    )
+                }
             }
             // The content is padded now; report the resulting geometry after the next layout
             // pass so the page sees the size it actually has.
@@ -1425,6 +1458,114 @@ class MainActivity : Activity() {
             insets
         }
         root.requestApplyInsets()
+    }
+
+    /**
+     * Native `@JavascriptInterface` behind `window.__DSH_ANDROID_CHROME__`.
+     * Only trusted product origins may toggle immersive edge-to-edge mode, hide the
+     * host bar, or adjust system-bar icon polarity; calls from untrusted documents
+     * or malformed payloads are dropped silently.
+     */
+    private inner class ShellChromeBridge {
+        @JavascriptInterface
+        fun configure(rawJson: String?) {
+            val config = AndroidUiBridge.parseChromeConfig(rawJson) ?: return
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!AndroidUiBridge.isTrustedChromeUrl(
+                        url = web?.url,
+                        currentOrigin = currentOrigin,
+                        localOrigin = localOrigin,
+                        activeTunnelOrigin = activeTunnelOrigin,
+                        bootPageVisible = bootPageVisible,
+                    )
+                ) {
+                    return@runOnUiThread
+                }
+                applyShellChrome(config)
+            }
+        }
+
+        @JavascriptInterface
+        fun reset() {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!AndroidUiBridge.isTrustedChromeUrl(
+                        url = web?.url,
+                        currentOrigin = currentOrigin,
+                        localOrigin = localOrigin,
+                        activeTunnelOrigin = activeTunnelOrigin,
+                        bootPageVisible = bootPageVisible,
+                    )
+                ) {
+                    return@runOnUiThread
+                }
+                resetShellChrome()
+            }
+        }
+    }
+
+    private fun installChromeBridgeShim(view: WebView, url: String?) {
+        if (!AndroidUiBridge.isTrustedChromeUrl(
+                url = url,
+                currentOrigin = currentOrigin,
+                localOrigin = localOrigin,
+                activeTunnelOrigin = activeTunnelOrigin,
+                bootPageVisible = bootPageVisible,
+            )
+        ) {
+            return
+        }
+        view.evaluateJavascript(AndroidUiBridge.CHROME_SHIM_SCRIPT, null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyShellChrome(config: AndroidUiBridge.ChromeConfig) {
+        immersiveWebMode = config.immersiveSystemBars
+        chromeDarkIconsOverride = config.darkIcons
+        chromeTopColorOverride = config.topColorArgb
+        if (::bar.isInitialized) {
+            bar.visibility = if (config.hideHostBar) View.GONE else View.VISIBLE
+        }
+        val bg = chromeTopColorOverride ?: surfaceColor(isDarkTheme)
+        if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(bg)
+        web?.setBackgroundColor(bg)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = !(config.immersiveSystemBars && config.transparentStatusBar)
+            window.isNavigationBarContrastEnforced = !(config.immersiveSystemBars && config.transparentNavigationBar)
+        }
+        val barsDark = chromeDarkIconsOverride?.let { !it } ?: isDarkTheme
+        applySystemBarsAppearance(barsDark)
+        lastViewportSignature = null
+        if (::rootContainer.isInitialized) {
+            rootContainer.requestApplyInsets()
+            rootContainer.post { web?.let { page -> pushPageViewport(page) } }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resetShellChrome() {
+        val changed = immersiveWebMode ||
+            chromeDarkIconsOverride != null ||
+            chromeTopColorOverride != null ||
+            (::bar.isInitialized && bar.visibility != View.VISIBLE)
+        immersiveWebMode = false
+        chromeDarkIconsOverride = null
+        chromeTopColorOverride = null
+        if (::bar.isInitialized) bar.visibility = View.VISIBLE
+        val bg = surfaceColor(isDarkTheme)
+        if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(bg)
+        web?.setBackgroundColor(bg)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = true
+            window.isNavigationBarContrastEnforced = true
+        }
+        applySystemBarsAppearance(isDarkTheme)
+        if (changed && ::rootContainer.isInitialized) {
+            lastViewportSignature = null
+            rootContainer.requestApplyInsets()
+            rootContainer.post { web?.let { page -> pushPageViewport(page) } }
+        }
     }
 
     @Deprecated("startActivityForResult is the framework-only path; ActivityResult APIs need AndroidX.")
@@ -1502,12 +1643,14 @@ class MainActivity : Activity() {
 
     private fun applySystemTheme(dark: Boolean) {
         isDarkTheme = dark
-        val bg = surfaceColor(dark)
+        val defaultBg = surfaceColor(dark)
+        val bg = chromeTopColorOverride ?: defaultBg
         if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(bg)
-        startupSplash?.setBackgroundColor(bg)
+        startupSplash?.setBackgroundColor(defaultBg)
         web?.setBackgroundColor(bg)
         if (::bar.isInitialized) bar.applyNightMode(dark)
-        applySystemBarsAppearance(dark)
+        val barsDark = chromeDarkIconsOverride?.let { !it } ?: dark
+        applySystemBarsAppearance(barsDark)
     }
 
     @Suppress("DEPRECATION")

@@ -64,6 +64,7 @@ internal object CapabilityContract {
     const val METHOD_SSH_KEYS_IMPORT = "sshKeys.importKey"
     const val METHOD_SSH_KEYS_READ = "sshKeys.readPrivateKey"
     const val METHOD_SSH_KEYS_DELETE = "sshKeys.deleteKey"
+    const val METHOD_IMAGE_PROCESS = "image.process"
 
     /* -------------------------------- events ------------------------------- */
     const val EVENT_NOTIFICATION_CLICKED = "notification.clicked"

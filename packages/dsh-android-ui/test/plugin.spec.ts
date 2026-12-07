@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FakeDocument,
   FakeElement,
+  FakeEvent,
   FakeWindow,
   androidUserAgent,
   type FakeMediaQueryList,
@@ -19,6 +20,7 @@ import {
 const clientSource = readFileSync(fileURLToPath(new URL('../src/client.js', import.meta.url)), 'utf8');
 
 const OVERLAY_SELECTOR = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]';
+const COMPLETION_MENU_SELECTOR = '[role="listbox"], [data-menu-popup], [role="menu"]';
 const DRAWER_SELECTOR = '[data-shortcut-modal="sidebar"]';
 const SCOPE = 'html[data-dsh-android-host]';
 
@@ -451,5 +453,112 @@ describe('uninstallability', () => {
     expect(harness.win[bundle.BACK_HANDLER]).toBeUndefined();
     expect(harness.doc.dispatches).toHaveLength(0);
     expect(harness.layout.selectPanel).not.toHaveBeenCalled();
+  });
+});
+
+describe('Android composer Enter inserts newline', () => {
+  function createComposer(doc: FakeDocument): FakeElement {
+    const composer = new FakeElement('div', { width: 320, height: 44 });
+    composer.ownerDocument = doc;
+    composer.setAttribute('data-composer-input', '');
+    return composer;
+  }
+
+  function enterEvent(overrides: Readonly<Record<string, unknown>> = {}): FakeEvent {
+    return new FakeEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      isComposing: false,
+      ...overrides,
+    });
+  }
+
+  it('promotes plain Enter inside [data-composer-input] to shiftKey=true for newline', () => {
+    const harness = createHarness();
+    const composer = createComposer(harness.doc);
+    const event = enterEvent();
+
+    composer.dispatchEvent(event);
+
+    expect(event['shiftKey']).toBe(true);
+  });
+
+  it('promotes plain Enter from a child node inside [data-composer-input]', () => {
+    const harness = createHarness();
+    const composer = createComposer(harness.doc);
+    const line = new FakeElement('p', { width: 300, height: 20 });
+    line.ownerDocument = harness.doc;
+    line.parentElement = composer;
+    const event = enterEvent();
+
+    line.dispatchEvent(event);
+
+    expect(event['shiftKey']).toBe(true);
+  });
+
+  it('leaves plain Enter untouched when a completion popup menu is visible', () => {
+    const harness = createHarness();
+    const composer = createComposer(harness.doc);
+    harness.doc.register(COMPLETION_MENU_SELECTOR, new FakeElement('div', { width: 280, height: 180 }));
+    const event = enterEvent();
+
+    composer.dispatchEvent(event);
+
+    expect(event['shiftKey']).toBe(false);
+  });
+
+  it('leaves Ctrl+Enter, Meta+Enter, composing Enter, non-composer targets and opted-out elements untouched', () => {
+    const harness = createHarness();
+    const composer = createComposer(harness.doc);
+
+    const ctrlEnter = enterEvent({ ctrlKey: true });
+    composer.dispatchEvent(ctrlEnter);
+    expect(ctrlEnter['shiftKey']).toBe(false);
+
+    const metaEnter = enterEvent({ metaKey: true });
+    composer.dispatchEvent(metaEnter);
+    expect(metaEnter['shiftKey']).toBe(false);
+
+    const composingEnter = enterEvent({ isComposing: true });
+    composer.dispatchEvent(composingEnter);
+    expect(composingEnter['shiftKey']).toBe(false);
+
+    const ime229Enter = enterEvent({ keyCode: 229 });
+    composer.dispatchEvent(ime229Enter);
+    expect(ime229Enter['shiftKey']).toBe(false);
+
+    const otherInput = new FakeElement('input', { width: 200, height: 32 });
+    otherInput.ownerDocument = harness.doc;
+    const otherEnter = enterEvent();
+    otherInput.dispatchEvent(otherEnter);
+    expect(otherEnter['shiftKey']).toBe(false);
+
+    composer.setAttribute('data-dsh-adapt', 'off');
+    const optedOutEnter = enterEvent();
+    composer.dispatchEvent(optedOutEnter);
+    expect(optedOutEnter['shiftKey']).toBe(false);
+  });
+
+  it('sets enterkeyhint="enter" on composer interaction and cleans up listeners on dispose', () => {
+    const harness = createHarness();
+    const composer = createComposer(harness.doc);
+    harness.doc.register('[data-dsh-android-enter-hint]', composer);
+
+    composer.dispatchEvent(new FakeEvent('focusin'));
+    expect(composer.getAttribute('enterkeyhint')).toBe('enter');
+    expect(harness.doc.listeners.length).toBeGreaterThan(0);
+
+    harness.dispose();
+
+    expect(harness.doc.listeners).toHaveLength(0);
+    expect(composer.getAttribute('enterkeyhint')).toBeNull();
+    const afterDispose = enterEvent();
+    composer.dispatchEvent(afterDispose);
+    expect(afterDispose['shiftKey']).toBe(false);
   });
 });

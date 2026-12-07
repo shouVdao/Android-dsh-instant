@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import dev.dshinstant.app.R
 import org.json.JSONObject
 import java.time.Instant
 
@@ -79,7 +80,7 @@ internal class CapabilityNotifications(private val context: Context) {
         )
 
         val builder = Notification.Builder(context, CapabilityContract.NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
             .setContentTitle(title)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

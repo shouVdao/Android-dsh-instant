@@ -10,7 +10,12 @@
  *    conversation (returns `false` so the shell keeps its double-back exit).
  * 2. Viewport sink — `window.__DSH_ANDROID_VIEWPORT__(geometry)` maps the shell's
  *    safe-area / keyboard / viewport report onto CSS custom properties.
- * 3. Stylesheet — scoped under `html[data-dsh-android-host]`, every rule either
+ * 3. Composer Enter-to-newline — on Android soft keyboards there is no
+ *    Shift+Enter; plain Enter inside `[data-composer-input]` (when not
+ *    composing and no completion menu is open) is promoted to `shiftKey: true`
+ *    before Lexical's keydown listener runs, so Enter inserts a line break
+ *    while the Send button (or hardware Ctrl/Cmd+Enter) submits.
+ * 4. Stylesheet — scoped under `html[data-dsh-android-host]`, every rule either
  *    additive or reversible; `data-dsh-adapt="off"` opts an element out.
  *
  * The file is a hand-written browser ESM bundle: it must not use `import`,
@@ -31,10 +36,13 @@
   var ROOT_ATTRIBUTE = 'data-dsh-android-host';
   var IME_ATTRIBUTE = 'data-dsh-android-ime';
   var STYLE_ATTRIBUTE = 'data-dsh-android-ui';
+  var ENTER_HINT_ATTRIBUTE = 'data-dsh-android-enter-hint';
   var COARSE_POINTER_QUERY = '(pointer: coarse)';
   var MENU_SELECTOR = '[data-menu-popup], [role="menu"]';
+  var COMPLETION_MENU_SELECTOR = '[role="listbox"], ' + MENU_SELECTOR;
   var OVERLAY_SELECTOR = '[role="dialog"][aria-modal="true"], ' + MENU_SELECTOR;
   var DRAWER_SELECTOR = '[data-shortcut-modal="sidebar"]';
+  var COMPOSER_SELECTOR = '[data-composer-input]';
   var DRAWER_MIN_WIDTH = 120;
   var VARIABLES = [
     '--dsh-android-inset-top',
@@ -239,6 +247,39 @@
     }
   }
 
+  /** Walk up from an event target to find the enclosing composer surface, if any. */
+  function findComposerInput(node) {
+    var current = node;
+    if (current && current.nodeType === 3) current = current.parentElement || current.parentNode;
+    if (current && typeof current.closest === 'function') return current.closest(COMPOSER_SELECTOR);
+    while (current) {
+      if (typeof current.hasAttribute === 'function' && current.hasAttribute('data-composer-input')) return current;
+      current = current.parentElement || current.parentNode;
+    }
+    return null;
+  }
+
+  /** True when the element or any ancestor opted out via `data-dsh-adapt="off"`. */
+  function isOptedOut(node) {
+    var current = node;
+    if (current && current.nodeType === 3) current = current.parentElement || current.parentNode;
+    if (current && typeof current.closest === 'function') return Boolean(current.closest('[data-dsh-adapt="off"]'));
+    while (current) {
+      if (typeof current.getAttribute === 'function' && current.getAttribute('data-dsh-adapt') === 'off') return true;
+      current = current.parentElement || current.parentNode;
+    }
+    return false;
+  }
+
+  /** True for an unmodified, non-composing Enter keydown event. */
+  function isPlainEnter(event) {
+    if (!event) return false;
+    if (event.isComposing || event.keyCode === 229) return false;
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+    if (typeof event.getModifierState === 'function' && event.getModifierState('AltGraph')) return false;
+    return event.key === 'Enter' || event.keyCode === 13;
+  }
+
   /** The five-level back stack. Returns true only when the page consumed the press. */
   function consumeBack(ctx, win, doc) {
     // 1. Top modal, popup menu or approval popup.
@@ -295,6 +336,8 @@
       mediaListener: null,
       backHandler: undefined,
       viewportHandler: undefined,
+      composerKeyDown: null,
+      composerInteract: null,
       previousBack: undefined,
       previousViewport: undefined,
       lastViewport: null,
@@ -357,8 +400,70 @@
       if (root.removeAttribute) root.removeAttribute(IME_ATTRIBUTE);
     }
 
+    function applyEnterKeyHint(composer) {
+      if (!composer || isOptedOut(composer)) return;
+      if (typeof composer.getAttribute !== 'function' || typeof composer.setAttribute !== 'function') return;
+      if (composer.getAttribute('enterkeyhint')) return;
+      composer.setAttribute('enterkeyhint', 'enter');
+      composer.setAttribute(ENTER_HINT_ATTRIBUTE, '1');
+    }
+
+    function clearEnterKeyHints() {
+      var nodes = doc.querySelectorAll ? doc.querySelectorAll('[' + ENTER_HINT_ATTRIBUTE + ']') : [];
+      for (var index = 0; index < nodes.length; index += 1) {
+        var node = nodes[index];
+        if (node && typeof node.removeAttribute === 'function') {
+          node.removeAttribute('enterkeyhint');
+          node.removeAttribute(ENTER_HINT_ATTRIBUTE);
+        }
+      }
+    }
+
+    function installComposerBehavior() {
+      var composers = doc.querySelectorAll ? doc.querySelectorAll(COMPOSER_SELECTOR) : [];
+      for (var index = 0; index < composers.length; index += 1) applyEnterKeyHint(composers[index]);
+      if (typeof doc.addEventListener !== 'function') return;
+      state.composerKeyDown = function onComposerKeyDown(event) {
+        if (!state.enabled || state.disposed) return;
+        if (!isPlainEnter(event)) return;
+        var composer = findComposerInput((event && event.target) || doc.activeElement);
+        if (!composer || isOptedOut(composer)) return;
+        if (topMostVisible(win, doc, COMPLETION_MENU_SELECTOR)) return;
+        try {
+          Object.defineProperty(event, 'shiftKey', {
+            configurable: true,
+            get: function () { return true; },
+          });
+        } catch (_error) {
+          /* Leave non-configurable synthetic events untouched. */
+        }
+      };
+      state.composerInteract = function onComposerInteract(event) {
+        if (!state.enabled || state.disposed) return;
+        var composer = findComposerInput(event && event.target);
+        if (composer) applyEnterKeyHint(composer);
+      };
+      doc.addEventListener('keydown', state.composerKeyDown, true);
+      doc.addEventListener('focusin', state.composerInteract, true);
+      doc.addEventListener('pointerdown', state.composerInteract, true);
+    }
+
+    function removeComposerBehavior() {
+      if (typeof doc.removeEventListener === 'function') {
+        if (state.composerKeyDown) doc.removeEventListener('keydown', state.composerKeyDown, true);
+        if (state.composerInteract) {
+          doc.removeEventListener('focusin', state.composerInteract, true);
+          doc.removeEventListener('pointerdown', state.composerInteract, true);
+        }
+      }
+      state.composerKeyDown = null;
+      state.composerInteract = null;
+      clearEnterKeyHints();
+    }
+
     function activate() {
       installStyle();
+      installComposerBehavior();
       if (doc.documentElement && doc.documentElement.setAttribute) doc.documentElement.setAttribute(ROOT_ATTRIBUTE, '');
       state.previousBack = win[BACK_HANDLER];
       state.backHandler = function back() {
@@ -377,6 +482,7 @@
     }
 
     function deactivate() {
+      removeComposerBehavior();
       removeStyle();
       clearVariables();
       if (doc.documentElement && doc.documentElement.removeAttribute) doc.documentElement.removeAttribute(ROOT_ATTRIBUTE);

@@ -32,11 +32,13 @@ import fs from 'node:fs'
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module'
 import { delimiter, join, resolve, sep } from 'node:path'
 import { getSystemErrorName } from 'node:util'
+import { androidSharp } from './sharp-shim.mjs'
 
 /** Names the preload uses so a second evaluation stays side-effect free. */
 const INSTALLED = Symbol.for('dsh.android.preload')
 const FLOCK_BINDING = Symbol.for('dsh.android.flock')
 const RIPGREP_PATH = Symbol.for('dsh.android.rgPath')
+const SHARP_SHIM = Symbol.for('dsh.android.sharp')
 
 /** Report through stderr only: stdout belongs to the host's startup protocol. */
 function warn(message) {
@@ -100,11 +102,13 @@ if (globalThis[INSTALLED] !== true) {
     warn('cannot locate bundled ripgrep binary (libdsh_rg.so or rg on PATH)')
   }
 
-  // --- 2. CJS Module._load hooks (`node-addon-require-builtin` & ripgrep) ---
+  // --- 2. CJS Module._load hooks (`node-addon-require-builtin`, ripgrep, sharp)
 
   const interceptBuiltinAddon = process.execArgv.includes('--expose-internals')
   const interceptRipgrep = rgPath !== null
-  if (interceptBuiltinAddon || interceptRipgrep) {
+  const interceptSharp =
+    process.platform === 'android' || process.env.DSH_PRELOAD_TEST_SHARP === '1'
+  if (interceptBuiltinAddon || interceptRipgrep || interceptSharp) {
     const originalLoad = Module._load
     Module._load = function loadWithAndroidOverrides(request, parent, isMain) {
       if (interceptBuiltinAddon && request === 'node-addon-require-builtin') {
@@ -120,17 +124,21 @@ if (globalThis[INSTALLED] !== true) {
       if (interceptRipgrep && request === '@vscode/ripgrep') {
         return { rgPath }
       }
+      if (interceptSharp && request === 'sharp') {
+        return androidSharp
+      }
       return originalLoad.call(this, request, parent, isMain)
     }
   }
 
-  // --- 3. ESM registerHooks (`node-addon-system/flock` & `@vscode/ripgrep`) -
+  // --- 3. ESM registerHooks (`node-addon-system/flock`, `@vscode/ripgrep`, `sharp`)
 
   const interceptFlock = process.platform === 'android' && flockBinding !== null
   if (interceptFlock) globalThis[FLOCK_BINDING] = flockBinding
   if (interceptRipgrep) globalThis[RIPGREP_PATH] = rgPath
+  if (interceptSharp) globalThis[SHARP_SHIM] = androidSharp
 
-  if ((interceptFlock || interceptRipgrep) && typeof registerHooks === 'function') {
+  if ((interceptFlock || interceptRipgrep || interceptSharp) && typeof registerHooks === 'function') {
     registerHooks({
       resolve(specifier, context, nextResolve) {
         if (interceptFlock && specifier === '@deepseek-ai/node-addon-system/flock') {
@@ -138,6 +146,9 @@ if (globalThis[INSTALLED] !== true) {
         }
         if (interceptRipgrep && specifier === '@vscode/ripgrep') {
           return { url: 'dsh-android-ripgrep:module', shortCircuit: true }
+        }
+        if (interceptSharp && specifier === 'sharp') {
+          return { url: 'dsh-android-sharp:module', shortCircuit: true }
         }
         return nextResolve(specifier, context)
       },
@@ -169,6 +180,16 @@ export async function tryLockExclusive(fd) {
             source: `
 export const rgPath = globalThis[Symbol.for('dsh.android.rgPath')]
 export default { rgPath }
+`,
+          }
+        }
+        if (url === 'dsh-android-sharp:module') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: `
+const sharp = globalThis[Symbol.for('dsh.android.sharp')]
+export default sharp
 `,
           }
         }
