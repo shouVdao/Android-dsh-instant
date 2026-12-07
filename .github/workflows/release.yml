@@ -64,9 +64,17 @@ jobs:
       - name: Ensure pinned Android NDK 28.2.13676358
         run: |
           set -euo pipefail
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+          NDK_DIR="${ANDROID_HOME}/ndk/28.2.13676358"
+          if [ ! -d "${NDK_DIR}" ]; then
+            set +o pipefail
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+            set -o pipefail
+          fi
+          test -d "${NDK_DIR}"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
       - name: Build libdsh_tawcroot.so (arm64-v8a & x86_64)
-        run: python3 runtime-builder/linux-userland/build-tawcroot.py
+        run: python3 runtime-builder/linux-userland/build-tawcroot.py --ndk "${ANDROID_NDK_ROOT}"
       - name: Build independent linux-userland-rootfs-arm64.tar.zst
         run: python3 runtime-builder/linux-userland/build-rootfs.py --abi arm64-v8a
       - name: Upload tawcroot jniLibs
