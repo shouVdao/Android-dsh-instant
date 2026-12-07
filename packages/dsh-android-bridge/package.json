@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./directory-picker": {
+      "types": "./dist/directory-picker.d.ts",
+      "default": "./dist/directory-picker.js"
     }
   },
   "main": "./dist/index.js",

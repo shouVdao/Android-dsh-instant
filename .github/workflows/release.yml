@@ -91,6 +91,9 @@ jobs:
     needs:
       - verify
       - build-linux-userland
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,6 +118,10 @@ jobs:
         with:
           name: tawcroot-jnilibs
           path: runtime-builder/out/linux-userland
+      - name: Fetch SHA-256 pinned arm64 native runtime binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node runtime-builder/fetch-native-libs.mjs --abi arm64-v8a
       - name: Build workspace packages and arm64 runtime
         run: |
           set -euo pipefail
@@ -130,7 +137,13 @@ jobs:
             VCODE="${{ inputs.version_code }}"
           else
             VERSION="${GITHUB_REF_NAME#v}"
-            VCODE="$(date -u +%y%m%d%H%M)"
+            VCODE="$(node -e '
+              const m = /^(\d+)\.(\d+)\.(\d+)/.exec(process.argv[1]);
+              if (!m) { console.error("Invalid semver tag:", process.argv[1]); process.exit(1); }
+              const code = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+              if (!Number.isSafeInteger(code) || code <= 0 || code > 2100000000) process.exit(1);
+              process.stdout.write(String(code));
+            ' "$VERSION")"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
@@ -163,6 +176,12 @@ jobs:
 
           APK="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
           node tooling/verify-release-apk.mjs "$APK" --abi arm64-v8a
+          for required_lib in libdsh_node.so libdsh_bash.so libdsh_busybox.so libdsh_rg.so libdsh_landlock_run.so libdsh_system_addon.so libdsh_tawcroot.so; do
+            unzip -Z1 "$APK" | grep -Fxq "lib/arm64-v8a/${required_lib}" || {
+              echo "Missing required native library inside APK: lib/arm64-v8a/${required_lib}" >&2
+              exit 1
+            }
+          done
 
           mkdir -p dist-release
           cp "$APK" "dist-release/android-dsh-instant-${DSH_VERSION_NAME}-arm64-v8a.apk"
@@ -205,14 +224,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          VERSION="${{ needs.build-apk-arm64.outputs.version }}"
+          VCODE="${{ needs.build-apk-arm64.outputs.version_code }}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.version }}"
-            VCODE="${{ inputs.version_code }}"
             TAG="v${VERSION}"
           else
             TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
-            VCODE="$(date -u +%y%m%d%H%M)"
           fi
 
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"

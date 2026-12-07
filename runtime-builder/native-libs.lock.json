@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "tag": "native-libs-arm64-node24.23.0",
+  "abi": "arm64-v8a",
+  "archive": {
+    "name": "dsh-native-libs-arm64-v8a.tar.gz",
+    "url": "https://github.com/shouVdao/Android-dsh-instant/releases/download/native-libs-arm64-node24.23.0/dsh-native-libs-arm64-v8a.tar.gz",
+    "bytes": 25135030,
+    "sha256": "293c94ea13bc1aa22a0fe2134947dca797ca91309a3e6959438cafe6ad7181ed"
+  },
+  "files": {
+    "libdsh_bash.so": {
+      "bytes": 1214848,
+      "sha256": "d7c06e81cd02ceaa6dd7dad9a0b524001d8f246c0792fd8e798d0cb3208f2d9b"
+    },
+    "libdsh_busybox.so": {
+      "bytes": 411920,
+      "sha256": "140c602cfa183ce58c8a1bc58d62898cf95b800a25e0941b14f8150a9693b71d"
+    },
+    "libdsh_landlock_run.so": {
+      "bytes": 7624,
+      "sha256": "d19be5c61b75c3bafd6ab475dc7f091648bf6589c7edddc89a0deb6c9ac8a0fc"
+    },
+    "libdsh_node.so": {
+      "bytes": 65820408,
+      "sha256": "346c02b1541aa9c496365013fff2d7ad6200229e02ca63760da6967ed74e69a0"
+    },
+    "libdsh_rg.so": {
+      "bytes": 2988592,
+      "sha256": "cfda04a6427d6f4900a7935fb267c10548bc25d7d20f85988683dc8034269936"
+    },
+    "libdsh_system_addon.so": {
+      "bytes": 8688,
+      "sha256": "8fe9bd01db838f6be1e84264d5efd1b148721a47364fd52f3b30d78303759a60"
+    }
+  }
+}

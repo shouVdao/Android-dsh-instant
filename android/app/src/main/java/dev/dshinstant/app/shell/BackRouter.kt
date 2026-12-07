@@ -18,6 +18,12 @@ class BackRouter(
         /** Ordinary in-page history back. */
         data object WebBack : Step
 
+        /**
+         * WebView landed on a non-product document (such as a stale in-memory boot page) while a
+         * real product origin is active: recover by reloading that origin instead of getting stuck.
+         */
+        data object RecoverOrigin : Step
+
         /** Root reached: nothing to close yet, so ask for a second press. */
         data object ConfirmAgain : Step
 
@@ -32,7 +38,20 @@ class BackRouter(
         armedAt = null
     }
 
-    fun press(overlay: OverlayProbe.State, canGoBack: Boolean): Step {
+    fun press(
+        overlay: OverlayProbe.State,
+        canGoBack: Boolean,
+        currentUrl: String?,
+        previousUrl: String? = null,
+        hasRecoverableOrigin: Boolean = false,
+    ): Step {
+        if (!isProductUrl(currentUrl)) {
+            if (hasRecoverableOrigin) {
+                armedAt = null
+                return Step.RecoverOrigin
+            }
+            return confirmOrLeave()
+        }
         if (overlay.modalOpen) {
             armedAt = null
             return Step.Escape
@@ -41,10 +60,14 @@ class BackRouter(
             armedAt = null
             return Step.CloseDrawer
         }
-        if (canGoBack) {
+        if (canGoBack && isProductUrl(previousUrl)) {
             armedAt = null
             return Step.WebBack
         }
+        return confirmOrLeave()
+    }
+
+    private fun confirmOrLeave(): Step {
         val now = clock()
         val previous = armedAt
         armedAt = now
@@ -58,4 +81,17 @@ class BackRouter(
 
     /** Whether leaving should open the host list rather than finish the activity. */
     fun leavesToHostList(hostCount: Int): Boolean = hostCount > 1
+
+    companion object {
+        /**
+         * Product pages always run on an `http://` or `https://` origin (local loopback,
+         * `127.0.1.x` tunnel, or remote direct host). The built-in boot page is loaded via
+         * `loadDataWithBaseURL(null, ...)` and appears as `about:blank` or `data:...`.
+         */
+        fun isProductUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            return url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)
+        }
+    }
 }

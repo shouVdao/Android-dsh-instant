@@ -215,7 +215,8 @@ internal class CapabilityHost(private val context: Context) {
             throw CapabilityException(CapabilityContract.ERROR_UNAVAILABLE, "picker returned no URI")
         }
         val name = result.optString("name").takeIf { it.isNotBlank() }
-        return staged.pickDirectory(uri, name, persisted = true)
+        val resolvedPath = result.optString("path").takeIf { it.isNotBlank() }
+        return staged.pickDirectory(uri, name, persisted = true, resolvedPath = resolvedPath)
     }
 
     private fun scanQr(params: JSONObject?, requestId: Int): JSONObject {
@@ -253,6 +254,6 @@ internal class CapabilityHost(private val context: Context) {
     }
 
     private companion object {
-        const val PICK_TIMEOUT_MS = 60_000L
+        const val PICK_TIMEOUT_MS = 120_000L
     }
 }

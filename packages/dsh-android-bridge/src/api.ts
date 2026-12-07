@@ -183,13 +183,22 @@ export function createAndroidCapabilityApi(
         const raw = await client.request(
           CAPABILITY_METHODS.filesPickDirectory,
           { ...(pick.prompt === undefined ? {} : { prompt: pick.prompt }) },
-          { ...(signal === undefined ? {} : { signal }) },
+          {
+            ...(signal === undefined ? {} : { signal }),
+            // Allow enough time for the user to browse folders and complete the
+            // one-time All Files Access prompt on Android 11+.
+            timeoutMs: 125_000,
+          },
         );
         const record = asRecord(raw, 'files.pickDirectory');
+        const resolvedPath = record['path'];
         return {
           name: readString(record, 'name'),
           treeUri: readString(record, 'treeUri'),
           persisted: readBoolean(record, 'persisted'),
+          ...(typeof resolvedPath === 'string' && resolvedPath.length > 0
+            ? { path: resolvedPath }
+            : {}),
         };
       },
     },

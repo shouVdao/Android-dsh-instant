@@ -223,4 +223,59 @@ class AndroidProfileTest {
             (0 until bundles.length()).map(bundles::getString),
         )
     }
+
+    @Test
+    fun ensureInitializedStripsEphemeralLocalhostDependenciesAndStaleLockfile() {
+        val profile = newProfile()
+        profile.ensureInitialized()
+        profile.manifestPath.writeText(
+            """
+            {
+              "name": "dsh-profile-android",
+              "private": true,
+              "dependencies": {
+                "is-odd": "3.0.1",
+                "dsh-plugin-canary": "http://127.0.0.1:8765/dsh-plugin-canary.tgz",
+                "temp-local": "http://localhost:3000/pkg.tgz"
+              },
+              "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base"] } }
+            }
+            """.trimIndent(),
+        )
+        val lockfile = File(profile.directory, "pnpm-lock.yaml").apply {
+            writeText("lockfileVersion: '9.0'\n")
+        }
+
+        profile.ensureInitialized()
+
+        val deps = JSONObject(profile.manifestPath.readText()).getJSONObject("dependencies")
+        assertEquals("3.0.1", deps.getString("is-odd"))
+        assertFalse(deps.has("dsh-plugin-canary"))
+        assertFalse(deps.has("temp-local"))
+        assertFalse(lockfile.exists())
+    }
+
+    @Test
+    fun recoveryAlsoStripsEphemeralLocalhostDependencies() {
+        val profile = newProfile()
+        profile.ensureInitialized()
+        profile.manifestPath.writeText(
+            """
+            {
+              "name": "dsh-profile-android",
+              "dependencies": {
+                "is-odd": "3.0.1",
+                "broken-local": "http://127.0.0.1:8765/broken.tgz"
+              },
+              "dsh": { "profile": { "bundles": ["@evil/bundle"] } }
+            }
+            """.trimIndent(),
+        )
+
+        profile.recover()
+
+        val deps = JSONObject(profile.manifestPath.readText()).getJSONObject("dependencies")
+        assertEquals("3.0.1", deps.getString("is-odd"))
+        assertFalse(deps.has("broken-local"))
+    }
 }

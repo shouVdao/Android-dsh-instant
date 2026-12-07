@@ -1,6 +1,7 @@
 package dev.dshinstant.app.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -22,13 +23,14 @@ class HostBarView(context: Context) : LinearLayout(context) {
 
     private val dot = View(context)
     private val label = TextView(context)
+    private val reloadAction: TextView
+    private val hostsAction: TextView
     private var listener: Listener? = null
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(12), 0, dp(4), 0)
-        setBackgroundColor(Color.parseColor("#F2F3F5"))
 
         dot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -38,15 +40,28 @@ class HostBarView(context: Context) : LinearLayout(context) {
 
         label.apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#1F2328"))
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             setPadding(dp(8), 0, dp(8), 0)
         }
         addView(label, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        addView(action(R.string.host_bar_reload) { listener?.onReload() })
-        addView(action(R.string.host_bar_hosts) { listener?.onHosts() })
+        reloadAction = action(R.string.host_bar_reload) { listener?.onReload() }
+        hostsAction = action(R.string.host_bar_hosts) { listener?.onHosts() }
+        addView(reloadAction)
+        addView(hostsAction)
+
+        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        applyNightMode(night)
+    }
+
+    fun applyNightMode(dark: Boolean) {
+        setBackgroundColor(Color.parseColor(if (dark) "#1B1E24" else "#F2F3F5"))
+        label.setTextColor(Color.parseColor(if (dark) "#E6EDF3" else "#1F2328"))
+        val actionColor = Color.parseColor(if (dark) "#8AB4F8" else "#0B57D0")
+        reloadAction.setTextColor(actionColor)
+        hostsAction.setTextColor(actionColor)
     }
 
     fun setListener(listener: Listener) {
@@ -67,7 +82,6 @@ class HostBarView(context: Context) : LinearLayout(context) {
     private fun action(textRes: Int, onClick: () -> Unit): TextView = TextView(context).apply {
         text = context.getString(textRes)
         textSize = 13f
-        setTextColor(Color.parseColor("#0B57D0"))
         gravity = Gravity.CENTER
         setPadding(dp(10), dp(6), dp(10), dp(6))
         setBackgroundResource(drawableSelectable())

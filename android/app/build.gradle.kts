@@ -103,8 +103,9 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
         // REQUEST_INSTALL_PACKAGES is required for GitHub Release self-update (Task 11 §2.2),
-        // and the shell intentionally targets API 35 with explicit network security config.
-        disable += setOf("RequestInstallPackagesPolicy", "ExpiredTargetSdkVersion")
+        // MANAGE_EXTERNAL_STORAGE enables POSIX access to user-picked shared-storage workspaces
+        // (GitHub Release distribution, not Play), and the shell targets API 35.
+        disable += setOf("RequestInstallPackagesPolicy", "ScopedStorage", "ExpiredTargetSdkVersion")
     }
 
     sourceSets {

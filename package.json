@@ -13,7 +13,7 @@
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
-    "test:tooling": "node --test tooling/check-workflows.test.mjs tooling/verify-release-apk.test.mjs",
+    "test:tooling": "node --test tooling/check-workflows.test.mjs tooling/verify-release-apk.test.mjs tooling/preload-ripgrep.test.mjs",
     "sync:schemas": "node tooling/sync-schemas.mjs",
     "check:schemas": "node tooling/sync-schemas.mjs --check",
     "check:workflows": "node tooling/check-workflows.mjs",

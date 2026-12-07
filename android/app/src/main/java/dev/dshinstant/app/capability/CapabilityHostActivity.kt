@@ -1,12 +1,18 @@
 package dev.dshinstant.app.capability
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
@@ -25,6 +31,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
     private var activeRequestId = -1
     private var activeKind = KIND_NONE
     private var pending: CompletableFuture<JSONObject>? = null
+    private var pendingPickedDirectory: JSONObject? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,6 +45,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
         synchronized(lock) {
             future = pending
             pending = null
+            pendingPickedDirectory = null
             activeRequestId = -1
             activeKind = KIND_NONE
         }
@@ -79,6 +87,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                     addFlags(
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                             Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
                     )
                 }
@@ -120,6 +129,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
             future = pending
             kind = activeKind
             pending = null
+            pendingPickedDirectory = null
             activeRequestId = -1
             activeKind = KIND_NONE
         }
@@ -134,27 +144,36 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_ALL_FILES_ACCESS) {
+            completePendingDirectoryAfterStorageGrant()
+            return
+        }
         val future: CompletableFuture<JSONObject>?
-        val kind: Int
         synchronized(lock) {
             future = pending
-            kind = activeKind
-            pending = null
-            activeRequestId = -1
-            activeKind = KIND_NONE
+            if (requestCode != REQUEST_PICK_DIRECTORY) {
+                pending = null
+                pendingPickedDirectory = null
+                activeRequestId = -1
+                activeKind = KIND_NONE
+            }
         }
         if (future == null || future.isDone) return
         try {
             if (resultCode != RESULT_OK) {
+                clearPending()
                 val errorCode = data?.getStringExtra(CapabilityContract.EXTRA_ERROR_CODE)
                 throw CapabilityException(
                     normalizeErrorCode(errorCode),
                     "user did not complete the request",
                 )
             }
+            if (requestCode == REQUEST_PICK_DIRECTORY) {
+                handleDirectoryPickResult(data, future)
+                return
+            }
             val result = when (requestCode) {
                 REQUEST_PICK_DOCUMENT -> documentResult(data)
-                REQUEST_PICK_DIRECTORY -> directoryResult(data)
                 REQUEST_SCAN_QR -> scanResult(data)
                 else -> throw CapabilityException(
                     CapabilityContract.ERROR_UNAVAILABLE,
@@ -164,13 +183,26 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
             future.complete(result)
             closeAfterRequest()
         } catch (error: CapabilityException) {
+            clearPending()
             future.completeExceptionally(error)
             closeAfterRequest()
         } catch (error: RuntimeException) {
+            clearPending()
             future.completeExceptionally(
                 CapabilityException(CapabilityContract.ERROR_UNAVAILABLE, "picker result is invalid"),
             )
             closeAfterRequest()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_LEGACY_STORAGE_PERMISSION) {
+            completePendingDirectoryAfterStorageGrant()
         }
     }
 
@@ -189,16 +221,122 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
             .put("mimeType", contentResolver.getType(uri) ?: "application/octet-stream")
     }
 
-    private fun directoryResult(data: Intent?): JSONObject {
+    private fun handleDirectoryPickResult(data: Intent?, future: CompletableFuture<JSONObject>) {
         val uri = data?.data ?: throw cancelled()
         try {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
         } catch (error: SecurityException) {
-            // Non-persistable trees still work for the current session.
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                // Non-persistable trees still work for the current session.
+            }
         }
         val segment = uri.lastPathSegment.orEmpty()
         val name = segment.substringAfterLast(':').ifBlank { segment }.ifBlank { "Directory" }
-        return JSONObject().put("uri", uri.toString()).put("name", name)
+        val primaryRoot = runCatching { Environment.getExternalStorageDirectory().absolutePath }
+            .getOrDefault("/storage/emulated/0")
+        val resolved = SafTreePathResolver.resolve(uri.toString(), primaryRoot)
+        val payload = JSONObject()
+            .put("uri", uri.toString())
+            .put("name", name)
+            .apply { if (resolved != null) put("path", resolved.path) }
+
+        if (resolved != null && resolved.isExternalStorage && !hasExternalStoragePosixAccess(resolved.path)) {
+            synchronized(lock) { pendingPickedDirectory = payload }
+            requestExternalStoragePosixAccess(future)
+            return
+        }
+
+        clearPending()
+        future.complete(payload)
+        closeAfterRequest()
+    }
+
+    private fun hasExternalStoragePosixAccess(path: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager()
+        }
+        val readGranted = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val writeGranted = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (readGranted && writeGranted) return true
+        val dir = File(path)
+        return dir.isDirectory && dir.canRead()
+    }
+
+    private fun requestExternalStoragePosixAccess(future: CompletableFuture<JSONObject>) {
+        runOnUiThread {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val appSettings = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    )
+                    if (appSettings.resolveActivity(packageManager) != null) {
+                        startActivityForResult(appSettings, REQUEST_ALL_FILES_ACCESS)
+                    } else {
+                        startActivityForResult(
+                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                            REQUEST_ALL_FILES_ACCESS,
+                        )
+                    }
+                } else {
+                    requestPermissions(
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        ),
+                        REQUEST_LEGACY_STORAGE_PERMISSION,
+                    )
+                }
+            } catch (error: RuntimeException) {
+                failPending(
+                    future,
+                    CapabilityContract.ERROR_PERMISSION_DENIED,
+                    "无法打开存储权限设置页，请在系统设置中授予“所有文件访问权限”后重试",
+                )
+                closeAfterRequest()
+            }
+        }
+    }
+
+    private fun completePendingDirectoryAfterStorageGrant() {
+        val future: CompletableFuture<JSONObject>?
+        val payload: JSONObject?
+        synchronized(lock) {
+            future = pending
+            payload = pendingPickedDirectory
+            pending = null
+            pendingPickedDirectory = null
+            activeRequestId = -1
+            activeKind = KIND_NONE
+        }
+        if (future == null || future.isDone) return
+        val picked = payload
+        val resolvedPath = picked?.optString("path").orEmpty()
+        if (picked != null && resolvedPath.isNotEmpty() && hasExternalStoragePosixAccess(resolvedPath)) {
+            future.complete(picked)
+        } else {
+            future.completeExceptionally(
+                CapabilityException(
+                    CapabilityContract.ERROR_PERMISSION_DENIED,
+                    "需要授予“所有文件访问权限”才能将公共存储文件夹用作工作区，请开启权限后重试",
+                ),
+            )
+        }
+        closeAfterRequest()
+    }
+
+    private fun clearPending() {
+        synchronized(lock) {
+            pending = null
+            pendingPickedDirectory = null
+            activeRequestId = -1
+            activeKind = KIND_NONE
+        }
     }
 
     private fun scanResult(data: Intent?): JSONObject {
@@ -259,6 +397,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
         synchronized(lock) {
             if (activeKind == kind) {
                 pending = null
+                pendingPickedDirectory = null
                 activeRequestId = -1
                 activeKind = KIND_NONE
             }
@@ -282,6 +421,7 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
     private fun failPending(future: CompletableFuture<JSONObject>, code: String, message: String) {
         synchronized(lock) {
             pending = null
+            pendingPickedDirectory = null
             activeRequestId = -1
             activeKind = KIND_NONE
         }
@@ -312,6 +452,8 @@ class CapabilityHostActivity : Activity(), CapabilityUiBridge {
         const val REQUEST_PICK_DOCUMENT = 0x1001
         const val REQUEST_PICK_DIRECTORY = 0x1002
         const val REQUEST_SCAN_QR = 0x1003
+        const val REQUEST_ALL_FILES_ACCESS = 0x1004
+        const val REQUEST_LEGACY_STORAGE_PERMISSION = 0x1005
         const val TAG = "DshCapabilityUi"
     }
 }

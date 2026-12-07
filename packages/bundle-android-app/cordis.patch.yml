@@ -47,9 +47,20 @@
 - id: office-kit
   disabled: true
 
-# The adaptive picker probes the host display for a native chooser. Android has
-# no host display: pin the browse interaction (host backend + client surface)
-# instead, so the directory flow stays available inside the Web UI.
+# Upstream `defaultWorkspaceDirectory` only handles darwin/win32/linux and
+# throws on `process.platform === 'android'` unless `documentsDirectory` is
+# explicitly configured. Point it at `<filesDir>/workspaces` (sibling of
+# `DSH_HOME`) so first-use startup automatically creates the initial default
+# workspace under app storage.
+- id: workspace-controller
+  config:
+    documentsDirectory: !!js (process.env.DSH_HOME ? process.env.DSH_HOME.replace(/\/dsh-home$/, '/workspaces') : (process.env.HOME || '/tmp') + '/workspaces')
+    documentsLookupTimeoutMs: 10000
+
+# The upstream adaptive picker probes desktop display variables and has no
+# Android backend. Disable it here and mount the Android SAF native picker
+# (`@dsh-instant/dsh-android-bridge/directory-picker`) with the upstream native
+# client flow below so users can pick any shared/public storage folder directly.
 - id: directory-picker
   disabled: true
 
@@ -76,12 +87,14 @@
 # ── Android-dsh-instant rows ────────────────────────────────────────────────
 
 - insert:
-    # Browse backend + its client surface: the pinned directory-picker pair.
-    - id: dsh-instant-directory-picker-browse
-      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    # Android native SAF directory picker backend + upstream native client flow:
+    # launches the system folder chooser so users can pick public storage / SD
+    # card folders directly without typing paths manually.
+    - id: dsh-instant-directory-picker-native
+      name: '@dsh-instant/dsh-android-bridge/directory-picker'
 
-    - id: dsh-instant-ui-directory-picker-browse
-      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+    - id: dsh-instant-ui-directory-picker-native
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-native'
 
     # ── task 07: Android sandbox + shell ──
     # Landlock-or-fail-closed Provider for the DSH sandbox service. `fallback:

@@ -76,6 +76,11 @@ internal class AndroidProfile(
         if (!manifestPath.exists()) {
             writeText(manifestPath, manifestJson(defaultBundles, profileName))
             created.add("package.json")
+        } else if (manifestPath.isFile) {
+            // Self-heal profiles left pointing at an ephemeral local HTTP tarball
+            // server (e.g. `http://127.0.0.1:8765/...tgz`), which otherwise breaks
+            // every subsequent `pnpm add` in Plugin Manager with ECONNREFUSED.
+            runCatching { sanitizeEphemeralLoopbackDependencies(manifestPath) }
         }
         if (!patchPath.exists()) {
             writeText(patchPath, PATCH_TEMPLATE)
@@ -159,7 +164,55 @@ internal class AndroidProfile(
         val array = JSONArray()
         for (bundle in bundles) array.put(bundle)
         profile.put("bundles", array)
+        val removed = stripEphemeralLoopbackDependencies(manifest)
         writeText(file, manifest.toString(2) + "\n")
+        if (removed.isNotEmpty()) {
+            File(directory, "pnpm-lock.yaml").delete()
+        }
+    }
+
+    /**
+     * Remove any ephemeral `http(s)://localhost` / `127.0.0.1` / `[::1]`
+     * dependency entries from an existing profile manifest and clear any stale
+     * `pnpm-lock.yaml` so Plugin Manager installs stay functional.
+     *
+     * Leaves the manifest untouched when no ephemeral loopback dependency is
+     * present.
+     *
+     * @return the dependency names removed (empty when no rewrite occurred).
+     */
+    @Throws(IOException::class)
+    fun sanitizeEphemeralLoopbackDependencies(file: File = manifestPath): List<String> {
+        val text = file.readText(Charsets.UTF_8)
+        val manifest = try {
+            JSONObject(text)
+        } catch (exception: JSONException) {
+            throw IOException("the profile manifest is not valid JSON: ${exception.message}", exception)
+        }
+        val removed = stripEphemeralLoopbackDependencies(manifest)
+        if (removed.isEmpty()) return emptyList()
+        writeText(file, manifest.toString(2) + "\n")
+        File(directory, "pnpm-lock.yaml").delete()
+        return removed
+    }
+
+    private fun stripEphemeralLoopbackDependencies(manifest: JSONObject): List<String> {
+        val removed = mutableListOf<String>()
+        for (field in DEPENDENCY_FIELDS) {
+            val deps = manifest.optJSONObject(field) ?: continue
+            val keys = buildList {
+                val iterator = deps.keys()
+                while (iterator.hasNext()) add(iterator.next())
+            }
+            for (depName in keys) {
+                val spec = deps.optString(depName, "")
+                if (isEphemeralLoopbackDependency(spec)) {
+                    deps.remove(depName)
+                    removed.add(depName)
+                }
+            }
+        }
+        return removed
     }
 
     /** Write `text` as UTF-8, creating parents, and fail when the bytes did not land. */
@@ -182,6 +235,17 @@ internal class AndroidProfile(
 
         /** User patch layer filename, shared with every profile. */
         const val PATCH_FILENAME = "cordis.patch.yml"
+
+        private val DEPENDENCY_FIELDS = listOf("dependencies", "optionalDependencies", "devDependencies")
+
+        private val EPHEMERAL_LOOPBACK_DEP = Regex(
+            "^https?://(localhost|127\\.0\\.0\\.1|\\[::1])(:\\d+)?(/|$)",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** True when a dependency specifier points at a transient local HTTP server. */
+        fun isEphemeralLoopbackDependency(spec: String): Boolean =
+            EPHEMERAL_LOOPBACK_DEP.containsMatchIn(spec.trim())
 
         /**
          * Bundle stack in load order for the full `android` profile.

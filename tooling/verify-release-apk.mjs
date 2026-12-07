@@ -44,6 +44,52 @@ const FORBIDDEN_ROOTFS_PATTERNS = [
 
 const DEBUG_ONLY_LIBS = new Set(['libdsh_test_addon.so']);
 
+const EPHEMERAL_LOOPBACK_URL_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i;
+
+/**
+ * Audit a runtime `package.json` or `package-lock.json` text for dependency
+ * specs that break on-device Plugin Manager installs (`workspace:*` or
+ * ephemeral `http://localhost` / `http://127.0.0.1` tarball URLs).
+ */
+export function auditRuntimePackageManifest(entryName, jsonText) {
+  const problems = [];
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (error) {
+    problems.push(`Invalid JSON in ${entryName}: ${error instanceof Error ? error.message : String(error)}`);
+    return problems;
+  }
+
+  if (entryName.endsWith('package-lock.json')) {
+    const packages = parsed?.packages;
+    if (packages && typeof packages === 'object') {
+      for (const [pkgKey, meta] of Object.entries(packages)) {
+        const resolved = typeof meta?.resolved === 'string' ? meta.resolved : '';
+        if (EPHEMERAL_LOOPBACK_URL_PATTERN.test(resolved)) {
+          problems.push(`Ephemeral localhost dependency URL in ${entryName} (${pkgKey}): ${resolved}`);
+        }
+      }
+    }
+    return problems;
+  }
+
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    const deps = parsed?.[field];
+    if (!deps || typeof deps !== 'object') continue;
+    for (const [depName, rawSpec] of Object.entries(deps)) {
+      const spec = String(rawSpec);
+      if (spec.startsWith('workspace:')) {
+        problems.push(`Unexpanded workspace dependency in ${entryName} (${field}.${depName}): ${spec}`);
+      }
+      if (EPHEMERAL_LOOPBACK_URL_PATTERN.test(spec)) {
+        problems.push(`Ephemeral localhost dependency URL in ${entryName} (${field}.${depName}): ${spec}`);
+      }
+    }
+  }
+  return problems;
+}
+
 /** Parse central directory entry names and sizes from any ZIP/APK buffer. */
 export function listZipEntries(buffer) {
   const minEocd = 22;
@@ -317,6 +363,14 @@ export function verifyApkFile(apkPath, options = {}) {
           if (pattern.test(inner.name)) {
             problems.push(`Forbidden rootfs artifact inside ${entry.name}: ${inner.name}`);
           }
+        }
+        if (
+          inner.name === 'package.json' ||
+          inner.name === 'package-lock.json' ||
+          /^node_modules\/@dsh-instant\/[^/]+\/package\.json$/.test(inner.name)
+        ) {
+          const text = extractZipEntry(innerBuf, inner).toString('utf8');
+          problems.push(...auditRuntimePackageManifest(`${entry.name}!${inner.name}`, text));
         }
       }
     }

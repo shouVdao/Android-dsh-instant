@@ -723,10 +723,51 @@ function localFingerprint() {
  * @param stage - staged runtime root.
  * @returns the staged package names.
  */
+const EPHEMERAL_LOOPBACK_DEP_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i
+
+/**
+ * Rewrite a staged `@dsh-instant/*` package manifest so no `workspace:*` or
+ * ephemeral localhost dependency specifiers ever enter the runtime archive.
+ */
+function sanitizeStagedManifest(manifest, localVersions, packageName) {
+  const sanitized = { ...manifest }
+  delete sanitized.devDependencies
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    const deps = sanitized[field]
+    if (deps === undefined || deps === null || typeof deps !== 'object') continue
+    const next = {}
+    for (const [depName, rawSpec] of Object.entries(deps)) {
+      const spec = String(rawSpec)
+      if (EPHEMERAL_LOOPBACK_DEP_PATTERN.test(spec)) {
+        fail(`${packageName} ${field}.${depName} points to an ephemeral localhost URL: ${spec}`)
+      }
+      if (spec.startsWith('workspace:')) {
+        const resolvedVersion = localVersions.get(depName)
+        if (resolvedVersion === undefined) {
+          fail(`${packageName} ${field}.${depName} uses ${spec} but no staged local version is known`)
+        }
+        next[depName] = resolvedVersion
+      } else {
+        next[depName] = spec
+      }
+    }
+    sanitized[field] = next
+  }
+  return sanitized
+}
+
 function stageLocalPackages(stage) {
   const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
   const modules = path.join(stage, 'node_modules', '@dsh-instant')
   makeDir(modules)
+  const localVersions = new Map()
+  for (const { name, directory } of LOCAL_PACKAGES) {
+    const manifestPath = path.join(ROOT, 'packages', directory, 'package.json')
+    if (fs.existsSync(manifestPath)) {
+      const m = readJson(manifestPath)
+      if (typeof m.version === 'string' && m.version !== '') localVersions.set(name, m.version)
+    }
+  }
   const staged = []
   for (const { name, directory, optional = false } of LOCAL_PACKAGES) {
     const packageRoot = path.join(ROOT, 'packages', directory)
@@ -746,7 +787,7 @@ function stageLocalPackages(stage) {
     const target = path.join(modules, name.slice(name.lastIndexOf('/') + 1))
     removeTree(target)
     makeDir(target)
-    fs.copyFileSync(manifestPath, path.join(target, 'package.json'))
+    writeJson(path.join(target, 'package.json'), sanitizeStagedManifest(manifest, localVersions, name))
     const dist = path.join(packageRoot, 'dist')
     if (fs.existsSync(dist)) fs.cpSync(dist, path.join(target, 'dist'), { recursive: true })
     // JSON Schema files are read at runtime via `new URL('../schema/…', import.meta.url)`.
@@ -1018,6 +1059,41 @@ function verifyArchive(artifactPath, options) {
     // The canary is a third-party plugin installed through Plugin Manager at
     // test time; it must never ship inside the runtime.
     else if (name.includes('plugin-e2e-canary')) problems.push(`canary example leaked into the runtime: ${name}`)
+  }
+
+  // Dependency hygiene: never ship `workspace:` protocols or ephemeral localhost
+  // tarball URLs in runtime manifests or lockfiles.
+  for (const [name, entry] of entries) {
+    const isTopManifest = name === 'package.json' || name === 'package-lock.json'
+    const isLocalManifest = /^node_modules\/@dsh-instant\/[^/]+\/package\.json$/.test(name)
+    if (!isTopManifest && !isLocalManifest) continue
+    try {
+      const parsed = JSON.parse(entry.data.toString('utf8'))
+      if (name === 'package-lock.json') {
+        for (const [pkgKey, meta] of Object.entries(parsed.packages ?? {})) {
+          const resolved = typeof meta?.resolved === 'string' ? meta.resolved : ''
+          if (EPHEMERAL_LOOPBACK_DEP_PATTERN.test(resolved)) {
+            problems.push(`package-lock.json entry "${pkgKey}" resolves to localhost: ${resolved}`)
+          }
+        }
+      } else {
+        for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+          const deps = parsed[field]
+          if (deps === undefined || deps === null || typeof deps !== 'object') continue
+          for (const [depName, rawSpec] of Object.entries(deps)) {
+            const spec = String(rawSpec)
+            if (spec.startsWith('workspace:')) {
+              problems.push(`${name} ${field}.${depName} still contains unexpanded workspace specifier: ${spec}`)
+            }
+            if (EPHEMERAL_LOOPBACK_DEP_PATTERN.test(spec)) {
+              problems.push(`${name} ${field}.${depName} points to ephemeral localhost URL: ${spec}`)
+            }
+          }
+        }
+      }
+    } catch (error) {
+      problems.push(`${name} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   // The packaged pnpm bundle has to be loadable by the target Node; a syntax

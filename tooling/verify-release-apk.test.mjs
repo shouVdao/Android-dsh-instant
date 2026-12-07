@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   auditApkEntries,
+  auditRuntimePackageManifest,
   parseAapt2Badging,
   parseApksignerOutput,
   parseManifestXmlTree,
@@ -89,4 +90,45 @@ Signer #1 certificate DN: C=US, O=Android, CN=Android Debug
 Signer #1 certificate SHA-256 digest: ${'b'.repeat(64)}
 `);
   assert.equal(debugOut.isDebugCert, true);
+});
+
+test('auditRuntimePackageManifest rejects localhost dependency URLs and workspace:* specifiers', () => {
+  assert.deepEqual(
+    auditRuntimePackageManifest(
+      'node_modules/@dsh-instant/dsh-android-app/package.json',
+      JSON.stringify({
+        name: '@dsh-instant/dsh-android-app',
+        dependencies: { '@dsh-instant/dsh-android': '0.1.0-alpha.0' },
+      }),
+    ),
+    [],
+  );
+
+  const badManifest = auditRuntimePackageManifest(
+    'node_modules/@dsh-instant/dsh-android-app/package.json',
+    JSON.stringify({
+      name: '@dsh-instant/dsh-android-app',
+      dependencies: {
+        '@dsh-instant/dsh-android': 'workspace:*',
+        'temp-plugin': 'http://127.0.0.1:8765/temp-plugin.tgz',
+        'local-plugin': 'http://localhost:3000/local.tgz',
+      },
+    }),
+  );
+  assert.equal(badManifest.length, 3);
+  assert.ok(badManifest.some((p) => p.includes('workspace:*')));
+  assert.ok(badManifest.some((p) => p.includes('127.0.0.1:8765')));
+  assert.ok(badManifest.some((p) => p.includes('localhost:3000')));
+
+  const badLock = auditRuntimePackageManifest(
+    'package-lock.json',
+    JSON.stringify({
+      packages: {
+        'node_modules/good': { resolved: 'https://registry.npmjs.org/good/-/good-1.0.0.tgz' },
+        'node_modules/bad': { resolved: 'http://127.0.0.1:8765/bad.tgz' },
+      },
+    }),
+  );
+  assert.equal(badLock.length, 1);
+  assert.ok(badLock[0].includes('127.0.0.1:8765'));
 });

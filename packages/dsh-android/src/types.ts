@@ -133,9 +133,15 @@ export interface AndroidPickedDocument {
 
 export interface AndroidPickedDirectory {
   readonly name: string;
-  /** SAF tree URI granted by the user; never a raw filesystem path. */
+  /** SAF tree URI granted by the user. */
   readonly treeUri: string;
   readonly persisted: boolean;
+  /**
+   * Resolved local POSIX filesystem path (e.g. `/storage/emulated/0/Download/proj`)
+   * when the picked SAF tree resides on local device or SD storage and POSIX
+   * access has been granted; absent for cloud-only document providers.
+   */
+  readonly path?: string;
 }
 
 export interface AndroidPickDocumentOptions {

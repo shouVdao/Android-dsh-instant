@@ -134,8 +134,20 @@ class MainActivity : Activity() {
     /** Whether the WebView currently shows [bootPage] instead of a product origin. */
     private var bootPageVisible = false
 
+    /**
+     * One-shot flag set whenever the WebView leaves [bootPage] or switches host origins,
+     * consumed in [WebViewClient.onPageFinished] to purge the boot page from back history.
+     */
+    private var pendingClearHistory = false
+
     /** Native first-frame placeholder, removed as soon as the WebView exists (task 04 §5.2). */
     private var startupSplash: View? = null
+
+    /** Root container whose background tracks the active Android night mode. */
+    private lateinit var rootContainer: LinearLayout
+
+    /** Last applied Android system night-mode flag. */
+    private var isDarkTheme: Boolean = false
 
     /**
      * Last state the host service reported. The page is reloaded (renderer loss, retry)
@@ -285,10 +297,12 @@ class MainActivity : Activity() {
             is HostController.Load.Ready -> Unit
         }
 
+        isDarkTheme = isNightMode(resources.configuration)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(surfaceColor(isDarkTheme))
         }
+        rootContainer = root
         bar = HostBarView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
             setListener(object : HostBarView.Listener {
@@ -301,6 +315,7 @@ class MainActivity : Activity() {
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         applyEdgeToEdge(root)
+        applySystemTheme(isDarkTheme)
 
         observeConnectivity()
 
@@ -429,13 +444,13 @@ class MainActivity : Activity() {
         val label = TextView(this).apply {
             text = getString(R.string.boot_splash_text)
             textSize = 15f
-            setTextColor(Color.parseColor("#5A5F66"))
+            setTextColor(Color.parseColor(if (isDarkTheme) "#A8B0BA" else "#5A5F66"))
             setPadding(0, dp(14), 0, 0)
         }
         val splash = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(surfaceColor(isDarkTheme))
             addView(spinner)
             addView(label)
         }
@@ -475,7 +490,8 @@ class MainActivity : Activity() {
             blockNetworkImage = false
             loadsImagesAutomatically = true
         }
-        view.setBackgroundColor(Color.WHITE)
+        configureWebViewDarkMode(view)
+        view.setBackgroundColor(surfaceColor(isDarkTheme))
         view.overScrollMode = View.OVER_SCROLL_NEVER
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
@@ -530,9 +546,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun navigate(url: String) {
+    private fun navigate(url: String, clearHistoryOnLoad: Boolean = false) {
         val view = ensureWebView()
-        currentOrigin = url.substringBefore('?').substringBefore('#')
+        val nextOrigin = url.substringBefore('?').substringBefore('#')
+        val switchedOrigin = currentOrigin == null ||
+            currentOrigin!!.trimEnd('/') != nextOrigin.trimEnd('/')
+        if (bootPageVisible || clearHistoryOnLoad || switchedOrigin) {
+            pendingClearHistory = true
+        }
+        if (bootPageVisible) {
+            bootPageVisible = false
+            bootPage.detach(view)
+        }
+        backRouter.reset()
+        currentOrigin = nextOrigin
         pageFailed = false
         reloadWhenOnline = false
         bar.render(hostBarName(), deviceOnline && !pageFailed)
@@ -587,6 +614,7 @@ class MainActivity : Activity() {
         val view = ensureWebView()
         val html = bootPage.load()
         bootPageVisible = true
+        pendingClearHistory = true
         currentOrigin = null
         pageFailed = false
         reloadWhenOnline = false
@@ -624,7 +652,7 @@ class MainActivity : Activity() {
         localOrigin = origin
         val view = ensureWebView()
         bootPage.detach(view)
-        navigate("$origin/")
+        navigate("$origin/", clearHistoryOnLoad = true)
     }
 
     /** Push runtime state to the loading page and switch to the product once it is reachable. */
@@ -678,11 +706,11 @@ class MainActivity : Activity() {
         }
         when {
             currentOrigin == null -> showHostList()
-            view.url == null -> navigate(currentOrigin!!)
+            !BackRouter.isProductUrl(view.url) -> navigate(currentOrigin!!, clearHistoryOnLoad = true)
             else -> {
                 pageFailed = false
                 reloadWhenOnline = false
-                bar.render(hosts.selected()?.name, deviceOnline)
+                bar.render(hostBarName(), deviceOnline)
                 view.reload()
             }
         }
@@ -733,6 +761,18 @@ class MainActivity : Activity() {
                 // before the document is ready is dropped silently.
                 bootPage.pushState(view, lastRuntimeState)
                 runtime.requestLogs()
+            } else if (!BackRouter.isProductUrl(url)) {
+                // Safety net: if history navigation ever lands back on a stale in-memory boot
+                // document while a real product origin is active, pull the WebView straight back.
+                val target = currentOrigin ?: localOrigin?.let { "$it/" }
+                if (!pendingClearHistory && !pageFailed && !BackRouter.isProductUrl(view.url) && target != null) {
+                    Log.w("DshShell", "recovered stale non-product document ($url) back to $target")
+                    navigate(target, clearHistoryOnLoad = true)
+                    return
+                }
+            } else if (pendingClearHistory) {
+                view.clearHistory()
+                pendingClearHistory = false
             }
             // A fresh document means the plugin has just installed: re-report the geometry.
             lastViewportSignature = null
@@ -945,10 +985,28 @@ class MainActivity : Activity() {
                 backProbeInFlight = false
                 if (isFinishing || isDestroyed) return@evaluateJavascript
                 val overlay = OverlayProbe.parse(raw)
-                when (backRouter.press(overlay, view.canGoBack())) {
+                val recoverableOrigin = currentOrigin ?: localOrigin?.let { "$it/" }
+                when (
+                    backRouter.press(
+                        overlay = overlay,
+                        canGoBack = view.canGoBack(),
+                        currentUrl = view.url,
+                        previousUrl = previousHistoryUrl(view),
+                        hasRecoverableOrigin = recoverableOrigin != null,
+                    )
+                ) {
                     is BackRouter.Step.Escape -> dispatchEscape(view)
                     is BackRouter.Step.CloseDrawer -> view.evaluateJavascript(OverlayProbe.CLOSE_DRAWER, null)
                     is BackRouter.Step.WebBack -> view.goBack()
+                    is BackRouter.Step.RecoverOrigin -> {
+                        if (recoverableOrigin != null) {
+                            navigate(recoverableOrigin, clearHistoryOnLoad = true)
+                        } else if (backRouter.leavesToHostList(hosts.hosts().size)) {
+                            showHostList()
+                        } else {
+                            finish()
+                        }
+                    }
                     is BackRouter.Step.ConfirmAgain -> toast(
                         if (hosts.hosts().size > 1) R.string.toast_back_again_hosts else R.string.toast_back_again_exit,
                     )
@@ -957,6 +1015,13 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun previousHistoryUrl(view: WebView): String? {
+        val history = view.copyBackForwardList()
+        val previousIndex = history.currentIndex - 1
+        if (previousIndex < 0) return null
+        return history.getItemAtIndex(previousIndex)?.url
     }
 
     private fun dispatchEscape(view: WebView) {
@@ -1334,16 +1399,8 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-            )
-        } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
         }
+        applySystemBarsAppearance(isDarkTheme)
 
         root.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1415,8 +1472,72 @@ class MainActivity : Activity() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        val dark = isNightMode(newConfig)
+        val nightChanged = dark != isDarkTheme
+        if (nightChanged) {
+            // Re-resolve Theme.DshInstant from values / values-night so
+            // `android:isLightTheme` reflects the new system dark mode before
+            // Chromium WebView evaluates `prefers-color-scheme`.
+            val refreshed = resources.newTheme()
+            refreshed.applyStyle(R.style.Theme_DshInstant, true)
+            theme.setTo(refreshed)
+        }
         super.onConfigurationChanged(newConfig)
+        if (nightChanged) {
+            applySystemTheme(dark)
+            web?.let { view ->
+                configureWebViewDarkMode(view)
+                view.dispatchConfigurationChanged(newConfig)
+            }
+        }
         bar.requestApplyInsets()
+    }
+
+    private fun isNightMode(config: Configuration): Boolean =
+        (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun surfaceColor(dark: Boolean): Int =
+        Color.parseColor(if (dark) "#111317" else "#FFFFFF")
+
+    private fun applySystemTheme(dark: Boolean) {
+        isDarkTheme = dark
+        val bg = surfaceColor(dark)
+        if (::rootContainer.isInitialized) rootContainer.setBackgroundColor(bg)
+        startupSplash?.setBackgroundColor(bg)
+        web?.setBackgroundColor(bg)
+        if (::bar.isInitialized) bar.applyNightMode(dark)
+        applySystemBarsAppearance(dark)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBarsAppearance(dark: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            val appearance = if (dark) 0 else mask
+            window.insetsController?.setSystemBarsAppearance(appearance, mask)
+        } else {
+            var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            if (!dark) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                    View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+            window.decorView.systemUiVisibility = flags
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureWebViewDarkMode(view: WebView) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // API 33+: WebView natively mirrors `android:isLightTheme` into
+            // `@media (prefers-color-scheme: dark)` without algorithmic inversion.
+            view.settings.isAlgorithmicDarkeningAllowed = false
+        } else {
+            // API 29-32: FORCE_DARK_AUTO tracks the Activity theme's `isLightTheme`.
+            view.settings.forceDark = WebSettings.FORCE_DARK_AUTO
+        }
     }
 
     // ── In-app GitHub Release update check (Task 11 §2.2) ──────────────────────────

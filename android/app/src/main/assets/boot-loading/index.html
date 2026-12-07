@@ -121,6 +121,7 @@
     </div>
 
     <div class="actions">
+      <button id="refreshPage" class="primary hidden" type="button">返回应用</button>
       <button id="retry" class="primary hidden" type="button">重试</button>
       <button id="reset" class="danger hidden" type="button">重置运行时</button>
       <button id="recover" class="danger hidden" type="button">安全模式恢复</button>
@@ -149,6 +150,7 @@
       var timer = null;
       var logsOpen = false;
       var finished = false;
+      var currentState = null;
       var elements = {
         phase: document.getElementById("phase"),
         phaseText: document.getElementById("phaseText"),
@@ -160,6 +162,7 @@
         version: document.getElementById("version"),
         errorCard: document.getElementById("errorCard"),
         errorText: document.getElementById("errorText"),
+        refreshPage: document.getElementById("refreshPage"),
         retry: document.getElementById("retry"),
         reset: document.getElementById("reset"),
         recover: document.getElementById("recover"),
@@ -169,11 +172,35 @@
       };
 
       function tick() {
+        if (finished) return;
         var seconds = Math.round((Date.now() - started) / 1000);
         elements.elapsed.textContent = "已用时 " + seconds + " 秒";
-        if (seconds >= 25 && !finished) {
-          elements.detail.textContent = "首次启动需要解压约 260 MB 的运行时，请保持屏幕常亮";
+        if (seconds >= 25) {
+          if (currentState === "installing" || currentState === "not-installed") {
+            elements.detail.textContent = "首次启动需要解压约 260 MB 的运行时，请保持屏幕常亮";
+          } else if (currentState === "starting") {
+            elements.detail.textContent = "正在初始化本地宿主，请稍候…";
+          } else if (currentState === null) {
+            elements.detail.textContent = "正在等待宿主状态，若长时间无响应请点顶栏「刷新」";
+          }
         }
+      }
+
+      function markExpired() {
+        finished = true;
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+        elements.phase.classList.add("done");
+        elements.phaseText.textContent = "启动页已过期";
+        elements.step.textContent = "";
+        elements.elapsed.textContent = "";
+        elements.detail.textContent = "本地宿主可能已在运行，请点下方按钮或顶栏「刷新」回到主界面";
+        setProgress(1, false);
+        showActions(false);
+        elements.toggleLogs.classList.add("hidden");
+        elements.refreshPage.classList.remove("hidden");
       }
 
       function setProgress(value, indeterminate) {
@@ -215,6 +242,7 @@
         var state;
         try { state = JSON.parse(json); } catch (error) { return; }
         if (!state || !state.state) return;
+        currentState = state.state;
         if (state.state === "failed") {
           fail(state.message || state.code);
           return;
@@ -304,14 +332,27 @@
         if (window.DshBoot) window.DshBoot.recover();
       });
 
+      elements.refreshPage.addEventListener("click", function () {
+        if (window.history.length > 1) {
+          window.history.forward();
+        }
+        window.setTimeout(function () {
+          window.location.reload();
+        }, 150);
+      });
+
       window.DshBootPage = {
         setState: applyState,
         setLogs: renderLogs,
         setHint: function (text) { elements.detail.textContent = text; }
       };
 
-      timer = window.setInterval(tick, 1000);
-      tick();
+      if (!window.DshBoot) {
+        markExpired();
+      } else {
+        timer = window.setInterval(tick, 1000);
+        tick();
+      }
     })();
   </script>
 </body>

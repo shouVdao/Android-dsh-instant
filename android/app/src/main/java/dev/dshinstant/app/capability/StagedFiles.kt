@@ -42,7 +42,12 @@ internal class StagedFiles(private val context: Context) {
             .put("path", target.absolutePath)
     }
 
-    fun pickDirectory(rawUri: String, displayName: String?, persisted: Boolean): JSONObject {
+    fun pickDirectory(
+        rawUri: String,
+        displayName: String?,
+        persisted: Boolean,
+        resolvedPath: String? = null,
+    ): JSONObject {
         cleanupExpired()
         val uri = parseUri(rawUri)
         val name = sanitizeFileName(displayName)
@@ -53,11 +58,13 @@ internal class StagedFiles(private val context: Context) {
         if (!directory.mkdirs() && !directory.isDirectory) {
             throw CapabilityException(CapabilityContract.ERROR_UNAVAILABLE, "cannot create pick storage")
         }
+        val normalizedPath = resolvedPath?.takeIf { it.startsWith("/") && !it.contains('\u0000') }
         File(directory, "record.json").writeText(
             JSONObject()
                 .put("treeUri", uri.toString())
                 .put("name", name)
                 .put("persisted", persisted)
+                .apply { if (normalizedPath != null) put("path", normalizedPath) }
                 .put("createdAt", System.currentTimeMillis())
                 .toString(),
         )
@@ -65,6 +72,7 @@ internal class StagedFiles(private val context: Context) {
             .put("name", name)
             .put("treeUri", uri.toString())
             .put("persisted", persisted)
+            .apply { if (normalizedPath != null) put("path", normalizedPath) }
     }
 
     fun stageShare(uri: Uri, declaredMime: String?): JSONObject? {
